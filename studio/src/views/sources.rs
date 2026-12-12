@@ -32,6 +32,7 @@ impl Tab {
 #[derive(Default)]
 pub struct St {
     root: PathBuf,
+    stamp: Option<std::time::SystemTime>,
     elf: Option<Arc<Elf>>,
     tool_dir: String,
     index: Index,
@@ -61,6 +62,8 @@ impl St {
             (None, None) => false,
             _ => true,
         };
+        let saved = self.stamp != sh.st.source_stamp;
+        self.stamp = sh.st.source_stamp;
         if root_changed || elf_changed || self.tool_dir != sh.cfg.toolchain_dir {
             self.elf = sh.st.elf.clone();
             self.tool_dir.clone_from(&sh.cfg.toolchain_dir);
@@ -70,6 +73,8 @@ impl St {
             self.stop_line = None;
             self.status = None;
             self.stop = None;
+            self.refresh(ctx);
+        } else if saved {
             self.refresh(ctx);
         }
         if let Some(scan) = &self.scan {
@@ -93,6 +98,17 @@ impl St {
             }
         }
         (new_stop, elf_changed)
+    }
+
+    pub fn snippet(&self) -> String {
+        let Some(tab) = self.selected.and_then(|n| self.tabs.get(n)) else { return String::new() };
+        let Ok(rows) = &tab.text else { return String::new() };
+        let focus = tab.line.unwrap_or(1) as usize;
+        let mut text = format!("Файл {}\n", relative(&self.root, &tab.path));
+        for (i, row) in rows.iter().enumerate().skip(focus.saturating_sub(9)).take(17) {
+            text.push_str(&format!("{} {}\n", i + 1, row.chars().take(240).collect::<String>()));
+        }
+        text
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
@@ -423,7 +439,17 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
             Some(line) => format!("{path}:{line}"),
             None => path,
         };
-        ui.label(RichText::new(label).monospace().small().color(p.muted));
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Править в редакторе").on_hover_text("Cursor или редактор из настроек").clicked() {
+                if let Some(exe) = sh.cfg.editor_launcher() {
+                    let path = crate::core::config::display_path(&tab.path.to_string_lossy()).into_owned();
+                    sh.job(crate::worker::Job::Edit(exe, format!("{path}:{}", tab.line.unwrap_or(1))));
+                } else {
+                    st.status = Some("Укажите команду редактора в настройках".into());
+                }
+            }
+            ui.label(RichText::new(label).monospace().small().color(p.muted));
+        });
         ui.separator();
         let rows = match &tab.text {
             Ok(rows) => rows,
@@ -450,10 +476,14 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                 } else {
                     (" ", p.fg2)
                 };
-                ui.add(
+                if ui.add(
                     egui::Label::new(RichText::new(format!("{mark}{line:5}  {}", rows[i])).monospace().color(color))
-                        .extend(),
-                );
+                        .extend().sense(egui::Sense::click()),
+                ).clicked() {
+                    tab.line = Some(line);
+                    st.address = None;
+                    st.following = false;
+                }
             }
         });
     });

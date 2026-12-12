@@ -75,6 +75,8 @@ pub enum Job {
     Project(Box<Config>),
     /// Build, and flash right after a successful build.
     BuildFlash(Config),
+    BuildDebug(Config),
+    Edit(String, String),
     Build(Config),
     Flash(Config),
     HilTest(Config),
@@ -142,6 +144,8 @@ pub struct State {
     /// Git state of the project: "main a1b2c3d +изм.", empty outside git.
     pub git: String,
     /// Newest change of the project sources (Core/, Makefile, *.ld), unix s.
+    pub source_stamp: Option<std::time::SystemTime>,
+    pub source_newer: bool,
     pub src_mtime: Option<u64>,
     /// When the loaded ELF was written, unix s.
     pub elf_mtime: Option<u64>,
@@ -277,7 +281,13 @@ struct BgJob {
     started: Instant,
     git: String,
     /// "Собрать и прошить": flash with this config after a good build.
-    then_flash: Option<Box<Config>>,
+    then_flash: Option<Deployment>,
+}
+
+struct Deployment {
+    cfg: Box<Config>,
+    debug: bool,
+    source: Option<std::time::SystemTime>,
 }
 
 struct Eng {
@@ -516,16 +526,17 @@ impl Eng {
                 self.toast(if ok { Tone::Ok } else { Tone::Err }, format!("{}: {}", name, if ok { "успешно" } else { "ошибка" }));
                 let loaded = reload && ok && self.reload_elf(true);
                 self.last_watch = Instant::now() - Duration::from_secs(10);
-                if let (true, Some(cfg)) = (ok, then) {
-                    if !loaded || self.st.elf_mtime < newest_source(&self.project) {
-                        let message = "Прошивка пропущена: после сборки нет актуального ELF. Проверьте путь к ELF.";
+                if let (true, Some(Deployment { cfg, debug, source })) = (ok, then) {
+                    let latest = newest_source(&self.project);
+                    if !loaded || latest != source || self.elf_stamp < latest {
+                        let message = "Прошивка пропущена: исходники изменились во время сборки или нет актуального ELF. Повторите сборку.";
                         self.st.job_out.push(message.into());
                         self.st.job_ok = Some(false);
                         self.toast(Tone::Err, message);
                         return;
                     }
                     let log = std::mem::take(&mut self.st.job_out);
-                    self.run(Job::Flash(*cfg));
+                    self.flash(*cfg, debug);
                     let flash = std::mem::take(&mut self.st.job_out);
                     self.st.job_out = log.into_iter().chain(std::iter::once(String::new())).chain(flash).collect();
                 }
@@ -573,8 +584,16 @@ impl Eng {
         if self.last_jump.as_ref() == Some(&key) {
             return;
         }
+        if self.open_line(exe, format!("{}:{}", key.0, key.1)) {
+            self.last_jump = Some(key);
+        } else {
+            self.editor = None;
+        }
+    }
+
+    fn open_line(&mut self, exe: String, location: String) -> bool {
         let mut c = Command::new(&exe);
-        c.arg("-g").arg(format!("{}:{}", key.0, key.1));
+        c.arg("-g").arg(location);
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -585,11 +604,11 @@ impl Eng {
             Ok(mut child) => {
                 // the launcher exits at once; wait so it does not stay a zombie
                 std::thread::spawn(move || child.wait());
-                self.last_jump = Some(key);
+                true
             }
             Err(e) => {
-                self.editor = None;
                 self.toast(Tone::Warn, format!("Не удалось открыть строку в редакторе ({exe}): {e}. Путь — в Настройках."));
+                false
             }
         }
     }
@@ -603,11 +622,13 @@ impl Eng {
             self.reload_elf(false);
         }
         let src = newest_source(&self.project);
-        if src != self.st.src_mtime || self.st.git.is_empty() {
+        if src != self.st.source_stamp || self.st.git.is_empty() {
             self.st.git = git_state(&self.project);
         }
-        self.repaint |= src != self.st.src_mtime;
-        self.st.src_mtime = src;
+        self.repaint |= src != self.st.source_stamp;
+        self.st.source_stamp = src;
+        self.st.source_newer = src > self.elf_stamp;
+        self.st.src_mtime = src.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
     }
 
     fn reload_elf(&mut self, notify: bool) -> bool {
@@ -1304,6 +1325,95 @@ impl Eng {
         c
     }
 
+    fn build_flash(&mut self, cfg: Config, debug: bool) {
+        if self.bg.is_some() {
+            self.toast(Tone::Warn, "Дождитесь окончания текущей операции");
+            return;
+        }
+        let c = Self::shell(&cfg.build_cmd, &cfg.project_dir, &cfg.toolchain_dir);
+        self.toolchain = cfg.toolchain_dir.clone();
+        let source = newest_source(&self.project);
+        self.spawn_bg("Сборка", c, true);
+        if let Some(bg) = self.bg.as_mut() {
+            bg.then_flash = Some(Deployment { cfg: Box::new(cfg), debug, source });
+        }
+    }
+
+    fn flash(&mut self, cfg: Config, debug: bool) {
+        self.st.job_ok = Some(false);
+        let t1 = Instant::now();
+        if self.project != std::path::Path::new(&cfg.project_dir) || cfg.board != boards::cur().id {
+            self.toast(Tone::Err, "Проект или плата изменились. Повторите прошивку из «Обзора».");
+            return;
+        }
+        self.reload_elf(false);
+        let elf = self.st.elf.as_ref().map(|e| e.path.clone());
+        let Some(elf) = elf else {
+            self.toast(Tone::Err, "Нет ELF: сначала соберите прошивку");
+            return;
+        };
+        if debug && (self.elf_stamp < newest_source(&self.project) || !matches!(self.swd, Some(Swd::Real(_)))
+            || self.st.idcode.and_then(boards::by_idcode) != Some(cfg.board)) {
+            self.toast(Tone::Err, "Отладка отменена. Проверьте актуальность ELF и подключение выбранной платы.");
+            return;
+        }
+        if self.swd.is_none() || matches!(self.swd, Some(Swd::Sim)) {
+            self.run(Job::SwdOpen(cfg.ocd.clone()));
+        }
+        if self.st.idcode.and_then(boards::by_idcode).is_some_and(|board| board != cfg.board) {
+            self.st.job_ok = Some(false);
+            self.toast(Tone::Err, "По SWD отвечает другая плата. Выберите её перед прошивкой.");
+            return;
+        }
+        let path = config::display_path(&elf.to_string_lossy()).replace('\\', "/");
+        let command = if debug {
+            format!("program {{{path}}} verify; reset halt")
+        } else {
+            format!("program {{{path}}} verify reset")
+        };
+        self.st.flash_check = None;
+        let r = match self.swd.as_mut() {
+            Some(Swd::Real(o)) => o.eval(&command),
+            _ => Err("SWD не подключён".into()),
+        };
+        self.st.job_out = vec![command];
+        match r {
+            Ok(s) => {
+                self.st.job_out.extend(s.lines().map(String::from));
+                self.verify_flash();
+                if debug {
+                    self.last_halt_pc = None;
+                    self.swd_refresh_state();
+                    self.run(Job::SwdRegs);
+                }
+                let ok = !debug || (self.st.swd_state == "halted" && self.st.flash_check.is_some_and(|c| c.same));
+                self.st.job_ok = Some(ok);
+                if !ok {
+                    self.toast(Tone::Err, "Не подтверждены остановка и совпадение Flash с ELF");
+                } else if debug {
+                    self.toast(Tone::Ok, "Flash проверена, ядро остановлено после сброса");
+                } else {
+                    self.toast(Tone::Ok, "Прошито и проверено, плата перезапущена");
+                }
+            }
+            Err(e) => {
+                self.st.job_out.push(e.clone());
+                self.st.job_ok = Some(false);
+                self.toast(Tone::Err, format!("Прошивка: {}", e));
+            }
+        }
+        self.out.runs.push(Run {
+            t: config::now_secs(),
+            dir: self.project.to_string_lossy().into_owned(),
+            board: boards::cur().id,
+            what: "Прошивка".into(),
+            ok: self.st.job_ok == Some(true),
+            secs: t1.elapsed().as_secs_f32(),
+            git: self.st.git.clone(),
+        });
+        self.swd_refresh_state();
+    }
+
     fn run(&mut self, job: Job) {
         if self.profile != FirmwareProfile::PrimGpt
             && matches!(job, Job::ProtoOpen(_) | Job::ProtoSim | Job::LogOpen(_) | Job::LogSim
@@ -1714,68 +1824,12 @@ impl Eng {
                 self.toolchain = cfg.toolchain_dir.clone();
                 self.spawn_bg("Сборка", c, true);
             }
-            Job::BuildFlash(cfg) => {
-                if self.bg.is_some() {
-                    self.toast(Tone::Warn, "Дождитесь окончания текущей операции");
-                    return;
-                }
-                let c = Self::shell(&cfg.build_cmd, &cfg.project_dir, &cfg.toolchain_dir);
-                self.toolchain = cfg.toolchain_dir.clone();
-                self.spawn_bg("Сборка", c, true);
-                if let Some(bg) = self.bg.as_mut() {
-                    bg.then_flash = Some(Box::new(cfg));
-                }
+            Job::Edit(exe, location) => {
+                self.open_line(exe, location);
             }
-            Job::Flash(cfg) => {
-                let t1 = Instant::now();
-                if self.project != std::path::Path::new(&cfg.project_dir) || cfg.board != boards::cur().id {
-                    self.toast(Tone::Err, "Проект или плата изменились. Повторите прошивку из «Обзора».");
-                    return;
-                }
-                self.reload_elf(false);
-                let elf = self.st.elf.as_ref().map(|e| e.path.clone());
-                let Some(elf) = elf else {
-                    self.toast(Tone::Err, "Нет ELF: сначала соберите прошивку");
-                    return;
-                };
-                if self.swd.is_none() || matches!(self.swd, Some(Swd::Sim)) {
-                    self.run(Job::SwdOpen(cfg.ocd.clone()));
-                }
-                if self.st.idcode.and_then(boards::by_idcode).is_some_and(|board| board != cfg.board) {
-                    self.st.job_ok = Some(false);
-                    self.toast(Tone::Err, "По SWD отвечает другая плата. Выберите её перед прошивкой.");
-                    return;
-                }
-                let path = config::display_path(&elf.to_string_lossy()).replace('\\', "/");
-                let r = match self.swd.as_mut() {
-                    Some(Swd::Real(o)) => o.eval(&format!("program {{{}}} verify reset", path)),
-                    _ => Err("SWD не подключён".into()),
-                };
-                self.st.job_out = vec![format!("program {} verify reset", path)];
-                match r {
-                    Ok(s) => {
-                        self.st.job_out.extend(s.lines().map(String::from));
-                        self.st.job_ok = Some(true);
-                        self.toast(Tone::Ok, "Прошито и проверено, плата перезапущена");
-                        self.verify_flash();
-                    }
-                    Err(e) => {
-                        self.st.job_out.push(e.clone());
-                        self.st.job_ok = Some(false);
-                        self.toast(Tone::Err, format!("Прошивка: {}", e));
-                    }
-                }
-                self.out.runs.push(Run {
-                    t: config::now_secs(),
-                    dir: self.project.to_string_lossy().into_owned(),
-                    board: boards::cur().id,
-                    what: "Прошивка".into(),
-                    ok: self.st.job_ok == Some(true),
-                    secs: t1.elapsed().as_secs_f32(),
-                    git: self.st.git.clone(),
-                });
-                self.swd_refresh_state();
-            }
+            Job::BuildDebug(cfg) => self.build_flash(cfg, true),
+            Job::BuildFlash(cfg) => self.build_flash(cfg, false),
+            Job::Flash(cfg) => self.flash(cfg, false),
             Job::HilTest(cfg) => {
                 // hil.py needs the ports and the ST-Link for itself
                 self.proto = None;
@@ -1856,8 +1910,8 @@ fn mtime(p: &std::path::Path) -> Option<u64> {
 
 /// Newest modification time of the firmware sources: Core/ (.c .h .s),
 /// the Makefile and linker scripts in the project root.
-fn newest_source(project: &std::path::Path) -> Option<u64> {
-    fn walk(d: &std::path::Path, depth: u32, best: &mut Option<u64>) {
+fn newest_source(project: &std::path::Path) -> Option<std::time::SystemTime> {
+    fn walk(d: &std::path::Path, depth: u32, best: &mut Option<std::time::SystemTime>) {
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for e in rd.flatten() {
             let p = e.path();
@@ -1866,7 +1920,7 @@ fn newest_source(project: &std::path::Path) -> Option<u64> {
                     walk(&p, depth + 1, best);
                 }
             } else if matches!(p.extension().and_then(|x| x.to_str()), Some("c" | "h" | "s" | "S")) {
-                *best = (*best).max(mtime(&p));
+                *best = (*best).max(file_stamp(&p));
             }
         }
     }
@@ -1877,7 +1931,7 @@ fn newest_source(project: &std::path::Path) -> Option<u64> {
             let p = e.path();
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name == "Makefile" || name.ends_with(".ld") {
-                best = best.max(mtime(&p));
+                best = best.max(file_stamp(&p));
             }
         }
     }

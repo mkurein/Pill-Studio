@@ -28,6 +28,7 @@ pub struct St {
     pane: Pane,
     /// "What is SWD" window is open.
     help: bool,
+    live: super::live::Panel,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -140,6 +141,10 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     _ => {}
                 }
             }
+        }
+        if st.live.show(ui, sh, &st.source, &st.pc_txt) {
+            st.pane = Pane::Sources;
+            st.source.follow_stop();
         }
         super::fresh::bar(ui, sh);
         card(ui, &p, "", |ui| {

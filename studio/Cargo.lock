@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "pill-studio"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "dirs",
  "eframe",

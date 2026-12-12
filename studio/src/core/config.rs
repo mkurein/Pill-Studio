@@ -228,9 +228,10 @@ impl Config {
 
     /// Editor CLI to call on a stop, or `None` when following is off or no editor is found.
     pub fn editor(&self) -> Option<String> {
-        if !self.editor_follow {
-            return None;
-        }
+        self.editor_follow.then(|| self.editor_launcher()).flatten()
+    }
+
+    pub fn editor_launcher(&self) -> Option<String> {
         let c = self.editor_cmd.trim();
         if !c.is_empty() {
             return Some(c.to_string());

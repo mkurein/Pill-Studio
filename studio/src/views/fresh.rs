@@ -8,7 +8,7 @@ use crate::worker::Job;
 use eframe::egui::{self, RichText};
 
 pub fn sources_newer(sh: &Shared) -> bool {
-    matches!((sh.st.src_mtime, sh.st.elf_mtime), (Some(s), Some(e)) if s > e)
+    sh.st.source_newer
 }
 
 pub fn real_swd(sh: &Shared) -> bool {

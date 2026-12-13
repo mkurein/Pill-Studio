@@ -245,7 +245,7 @@ mod tests {
     fn saves_coalesce_while_busy() {
         let mut w = Watch::default();
         let a = Some(SystemTime::UNIX_EPOCH);
-        let b = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(1));
+        let b = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1));
         assert!(!w.due(a, false));
         w.enabled = true;
         assert!(w.due(a, false));

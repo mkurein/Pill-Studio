@@ -53,7 +53,7 @@ HIL_VARIANT=embassy .venv/bin/python tools/hil.py test
 | PING | `<версия> <дата>` | `<версия> <дата> embassy` |
 | STATUS `heap_free/heap_min` | куча FreeRTOS | 0 |
 | STATUS `stack_free_default` | defaultTask | свободно в MSP; `led`/`uart` = 0 |
-| TASKS | задачи FreeRTOS | `uart`, `led`, `sys`, `log` и `idle` (сон исполнителя); приоритет 0 |
+| TASKS | Вместо FreeRTOS | `uart`, `led`, `sys`, `log` и `idle` (время вне опроса задач), приоритет 0 |
 | STATS `ctx_switches` | переключения задач | опросы задач |
 | STATS `irq_systick`, `irq_tick` | ~1000/с | 0 и 0 |
 | `g_diag.fw_kind` | 0 | 2 |
@@ -77,5 +77,12 @@ HIL_VARIANT=embassy .venv/bin/python tools/hil.py test
 ## Проверено
 
 - Black Pill F411: `HIL_VARIANT=embassy hil.py test` — PASS 47/47 (14.12.2026).
-- Blue Pill F103: собирается (27,7 КБ Flash); на плате ещё не проверено.
+- Blue Pill F103 на рабочем стенде 14.12.2026 прошла 46/46 проверок без FRAM и 10 серий по 10 PING с паузой 30 мс.
 - Лог USART6 / USART3 на этой сборке не проверен: к стенду не подключён адаптер лога.
+
+### Работа через ST-Link на F103
+
+Для F103 включён `platform-spin` (ADR-024). Ядро остаётся активным в простое.
+Время `idle` в TASKS нельзя использовать для оценки энергопотребления.
+Обычные ответы копируются в кольцевой буфер TX. Задача сразу продолжает приём.
+Перед сбросом или инъекцией сбоя она ждёт завершения передачи.

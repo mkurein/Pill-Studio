@@ -342,7 +342,9 @@ def flash(cfg, under_reset=False):
     cmds = []
     if under_reset:
         cmds.append("reset_config srst_only srst_nogate connect_assert_srst")
-    out = openocd(cfg, cmds + [f"program {{{ELF}}} verify reset"], timeout=90)
+    # On F103, stop at the reset vector before leaving the SRAM loader.
+    start = "verify; reset halt; resume" if BOARD_ID == "f103" else "verify reset"
+    out = openocd(cfg, cmds + [f"program {{{ELF}}} {start}"], timeout=90)
     ok = "Verified OK" in out or "verified" in out.lower()
     return ok, out
 

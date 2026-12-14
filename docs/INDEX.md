@@ -1,5 +1,7 @@
 # Project Index
 
+[Стенд Blue Pill, сбои Embassy и проверка PING](../BLUE_PILL_DEBUG.md)
+
 Сначала карта, потом только нужные файлы. `tok` — токены Qwen3.8-27B
 (замер `/tokenize`, 2026-09-22). Бюджет входа ~6000 из 8192.
 

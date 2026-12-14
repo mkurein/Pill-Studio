@@ -1386,6 +1386,8 @@ impl Eng {
         let path = config::display_path(&elf.to_string_lossy()).replace('\\', "/");
         let command = if debug {
             format!("program {{{path}}} verify; reset halt")
+        } else if cfg.board == boards::BoardId::BluePill {
+            format!("program {{{path}}} verify; reset halt; resume")
         } else {
             format!("program {{{path}}} verify reset")
         };

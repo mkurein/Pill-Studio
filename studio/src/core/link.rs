@@ -273,11 +273,30 @@ mod tests {
     use crate::core::faults::{cases, summary};
     use crate::core::proto::{frame, Status, CMD_STATUS};
 
+    // Both ignored tests open the same physical serial port.
+    static HARDWARE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    #[ignore]
+    fn ping_bursts_on_hardware() {
+        let _guard = HARDWARE.lock().unwrap_or_else(|err| err.into_inner());
+        let name = std::env::var("PILL_PORT").expect("set PILL_PORT for the hardware test");
+        let mut p = ProtoPort::open(&name).unwrap();
+        let case = cases().into_iter().find(|c| c.title == "Поток 10 PING").unwrap();
+        assert_eq!(crate::core::faults::wait_ms(&case.steps), 9 * 30);
+        assert_eq!(case.expect, crate::core::faults::Expect::Many(crate::core::proto::ST_OK, 10));
+        for round in 1..=10 {
+            let rx = p.xfer_plan(&case.steps, Duration::from_secs(1)).unwrap();
+            assert!(case.expect.met(&rx), "burst {round}: {}", summary(&rx));
+        }
+    }
+
     /// `PILL_PORT=/dev/cu.usbserial-120 cargo test --release hardware -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn reliability_on_hardware() {
-        let Ok(name) = std::env::var("PILL_PORT") else { return };
+        let _guard = HARDWARE.lock().unwrap_or_else(|err| err.into_inner());
+        let name = std::env::var("PILL_PORT").expect("set PILL_PORT for the hardware test");
         let mut p = ProtoPort::open(&name).unwrap();
         let st = |p: &mut ProtoPort| {
             let r = p.xfer(&frame(&[CMD_STATUS]), Duration::from_millis(700)).unwrap();
@@ -298,5 +317,6 @@ mod tests {
             }
         }
         println!("не как ожидалось: {bad}");
+        assert_eq!(bad, 0, "unexpected hardware responses");
     }
 }

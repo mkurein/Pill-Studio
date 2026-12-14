@@ -128,7 +128,7 @@ fn _embassy_trace_executor_idle(_executor_id: u32) {
 
 /// TASKS reply: run_us u32, count u8, records of 16 B (name[8], state, prio,
 /// stack_free u16, run_us u32). Tasks have no stacks of their own: 0; "idle"
-/// (the executor asleep in WFE) carries the free main stack.
+/// (time outside task polls, including active idle on F103) carries the free main stack.
 pub fn tasks(out: &mut [u8], msp_free: u32) -> usize {
     let total = embassy_time::Instant::now().as_micros() as u32;
     let order = [UART, LED, SYS, LOG];

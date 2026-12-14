@@ -48,7 +48,13 @@ static void Uart1Task(void *arg)
     for (;;) {
         /* Idle: block until a byte arrives. Inside a frame: wait at most
          * UART_TIMEOUT_MS for the next byte; a longer gap ends the frame. */
-        uint32_t wait = app_rx_busy() ? UART_TIMEOUT_MS : 500u;
+        uint32_t wait = 500u;
+        if (app_rx_busy()) {
+            /* A blocking reply can overlap the next request. Count the
+             * silence since RX interrupt, not since draining the queue. */
+            uint32_t idle = uart1_rx_idle_ms();
+            wait = idle < UART_TIMEOUT_MS ? UART_TIMEOUT_MS - idle : 0u;
+        }
         diag_wdg_alive(DIAG_WDG_UART);     /* at least twice a second, also with a quiet line */
         if (uart1_rx_get(&ch, wait)) {
             uint32_t waiting = uart1_rx_waiting() + 1u;
@@ -56,7 +62,7 @@ static void Uart1Task(void *arg)
             app_rx_byte(ch);
             continue;
         }
-        app_rx_end();
+        if (app_rx_busy() && uart1_rx_idle_ms() >= UART_TIMEOUT_MS) app_rx_end();
     }
 }
 

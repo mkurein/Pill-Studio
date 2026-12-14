@@ -12,12 +12,12 @@ bench = false
 
 [features]
 # Exactly one board: make VARIANT=embassy picks it (or cargo build --features f103|f411).
-f103 = ["embassy-stm32/stm32f103c8"]
-f411 = ["embassy-stm32/stm32f411ce"]
+f103 = ["embassy-stm32/stm32f103c8", "embassy-executor/platform-spin"]
+f411 = ["embassy-stm32/stm32f411ce", "embassy-executor/platform-cortex-m"]
 
 [dependencies]
 embassy-stm32 = { version = "0.6", features = ["time-driver-tim2", "memory-x", "rt"] }
-embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "trace"] }
+embassy-executor = { version = "0.10", features = ["executor-thread", "trace"] }
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-sync = "0.8"
 cortex-m = { version = "0.7", features = ["critical-section-single-core", "inline-asm"] }

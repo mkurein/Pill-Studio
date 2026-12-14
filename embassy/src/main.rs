@@ -118,7 +118,7 @@ macro_rules! log {
 static LED_MANUAL: AtomicBool = AtomicBool::new(false);
 static UART_STALLED: AtomicBool = AtomicBool::new(false);
 
-#[embassy_executor::main]
+#[embassy_executor::main(entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     diag::msp_fill();
     let reset_cause = diag::take_reset_cause();
@@ -297,7 +297,8 @@ async fn send_reply(tx: &mut BufferedUartTx<'static>, status: u8, payload: &[u8]
     let crc = crc16(&out[..len + 2]);
     out[len + 2..len + 4].copy_from_slice(&crc.to_le_bytes());
     let _ = tx.write_all(&out[..len + 4]).await;
-    let _ = tx.flush().await;
+    // write_all copies into the TX ring. Keep receiving while the ISR
+    // transmits a long PING response (up to 26 ms at 38400 baud).
 }
 
 struct Buf {
@@ -414,6 +415,7 @@ async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fr
         }
         CMD_RESET => {
             send_reply(tx, ST_OK, &[]).await;
+            let _ = tx.flush().await;
             log!("RESET by command\r\n");
             Timer::after_millis(20).await;
             cortex_m::peripheral::SCB::sys_reset();
@@ -423,6 +425,7 @@ async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fr
             Some(4) => diag::pvd_fake(),
             Some(what @ 1..=3) => {
                 send_reply(tx, ST_OK, &[]).await;
+                let _ = tx.flush().await;
                 log!("TEST fault={}\r\n", what);
                 Timer::after_millis(20).await;
                 match what {

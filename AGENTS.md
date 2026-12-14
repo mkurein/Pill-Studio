@@ -12,6 +12,8 @@ RAM 20 KB (heap 2 KB), Flash 64 KB. Три сборки: `make` — FreeRTOS,
 SPI NOR W25Q64 вместо FRAM. Pill Studio (`studio/`) работает с обеими (ADR-016).
 Различия плат: `docs/HARDWARE.md`, `docs/PINOUT.md`.
 
+При работе с Blue Pill, SWD, Embassy или сериями PING см. [памятку стенда](BLUE_PILL_DEBUG.md).
+
 ## Read order
 
 1. `docs/PROJECT.md` — что и в каком состоянии

@@ -10,6 +10,7 @@
 | [PROJECT.md](PROJECT.md) | 700 | что за проект, две платы, статус |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 740 | слои, модули, поток RX, ownership |
 | [FREERTOS.md](FREERTOS.md) | 880 | задачи, очередь, NVIC, память |
+| [SUPERLOOP.md](SUPERLOOP.md) | 1100 | сборка без FreeRTOS: цикл, задания, бюджет времени |
 | [PROTOCOL.md](PROTOCOL.md) | 750 | кадр UART1, CRC, команды, ответы |
 | [HARDWARE.md](HARDWARE.md) · [PINOUT.md](PINOUT.md) | 1100 · 700 | Blue Pill и Black Pill: MCU, периферия, память, пины |
 | [API.md](API.md) | 810 | сигнатуры функций модулей |

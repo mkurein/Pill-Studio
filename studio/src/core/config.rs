@@ -218,6 +218,31 @@ impl Config {
         Ok(switched)
     }
 
+    /// The project's Makefile can build the superloop variant (make VARIANT=superloop).
+    pub fn has_variants(&self) -> bool {
+        std::fs::read_to_string(Path::new(&self.project_dir).join("Makefile")).is_ok_and(|m| m.contains("VARIANT=superloop"))
+    }
+
+    /// The build command makes the superloop variant.
+    pub fn superloop_build(&self) -> bool {
+        self.build_cmd.contains("VARIANT=superloop")
+    }
+
+    /// Build command and ELF path for one variant: (command, ELF relative to the project).
+    pub fn variant_build(&self, superloop: bool) -> (String, String) {
+        let base: Vec<&str> = self.build_cmd.split_whitespace().filter(|w| !w.starts_with("VARIANT=")).collect();
+        let mut cmd = base.join(" ");
+        if cmd.is_empty() {
+            cmd = "make -j8".into();
+        }
+        if superloop {
+            cmd.push_str(" VARIANT=superloop");
+            (cmd, format!("build/superloop/{}", self.board.profile().elf))
+        } else {
+            (cmd, String::new())
+        }
+    }
+
     pub fn add_run(&mut self, r: Run) {
         self.history.push(r);
         let n = self.history.len();
@@ -460,6 +485,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variant_build_command() {
+        let mut c = Config { build_cmd: "make -j8".into(), ..Config::default() };
+        assert_eq!(c.variant_build(true), ("make -j8 VARIANT=superloop".into(), "build/superloop/primGPT.elf".into()));
+        c.build_cmd = "make -j8 VARIANT=superloop".into();
+        assert!(c.superloop_build());
+        assert_eq!(c.variant_build(false), ("make -j8".into(), String::new()));
+        assert_eq!(c.variant_build(true).0, "make -j8 VARIANT=superloop");
+    }
 
     #[test]
     fn editor_follow_defaults_off_and_respects_saved_preference() {

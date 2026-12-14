@@ -1,6 +1,9 @@
 # FreeRTOS
 
 FreeRTOS v10.0.1, CMSIS-RTOS v2 wrapper, `heap_4`, tick 1 kHz, preemption on.
+Это сборка по умолчанию (`make`, CubeIDE). Та же прошивка без FreeRTOS —
+`make VARIANT=superloop`, см. [SUPERLOOP.md](SUPERLOOP.md). Команды протокола
+живут в `Core/Src/app.c` и общие для обеих сборок, задачи — в `Core/Src/fw_rtos.c`.
 Config: `Core/Inc/FreeRTOSConfig.h`. Таблицы ниже — Blue Pill; отличия
 Black Pill (репозиторий F411CE) — в конце, раздел «Black Pill».
 
@@ -8,15 +11,16 @@ Black Pill (репозиторий F411CE) — в конце, раздел «Bla
 
 | Task | Entry | Priority | Stack, B | Period | Purpose |
 |------|-------|----------|----------|--------|---------|
-| Uart1Task | `Uart1Task` | AboveNormal (32) | 2048 | blocks on queue | UART1 frames, commands |
-| defaultTask | `StartDefaultTask` | Normal (24) | 1024 | 1 s / 5 s | tick log, `g_diag.heartbeat`, heap/stack diag |
-| LedTask | `LedTask` | Normal (24) | 512 | 1 s | toggle PC13 (only in auto mode, ADR-011) |
-| Tmr Svc | kernel | 2 | 256 words | — | `configUSE_TIMERS=1`, таймеров нет |
+| Uart1Task | `Uart1Task` (fw_rtos.c) | AboveNormal (25) | 1024, static | blocks on queue | UART1 frames, commands |
+| defaultTask | `StartDefaultTask` → `fw_default_task` | Normal (24) | 1024, heap | 1 s / 5 s | tick log, `g_diag.heartbeat`, heap/stack diag |
+| LedTask | `LedTask` (fw_rtos.c) | Normal (24) | 384, static | 1 s | toggle PC13 (only in auto mode, ADR-011) |
+| Tmr Svc | kernel | 2 | 80 words | — | `configUSE_TIMERS=1` нужен CMSIS-RTOS2, таймеров нет |
 | IDLE | kernel | 0 | 128 words | — | — |
 
-Все задачи и очередь создаются в `main()` через `osThreadNew` /
-`xQueueCreate` (смешение CMSIS и native API — осознанно, см. ADR-004).
-Размер стека в `osThreadAttr_t.stack_size` — **в байтах**.
+defaultTask создаёт код CubeMX в `main()` (`osThreadNew`, стек из кучи).
+LedTask и Uart1Task — `xTaskCreateStatic` в `fw_rtos_threads()`, очередь и
+мьютекс — `xQueueCreateStatic` / `xSemaphoreCreateMutexStatic` (ADR-022).
+Размер стека в `osThreadAttr_t.stack_size` — **в байтах**, у `xTaskCreateStatic` — в словах.
 
 ## Queues / sync
 
@@ -45,8 +49,11 @@ DMA: нет. Timers: TIM1 = HAL timebase (SysTick отдан FreeRTOS).
 
 ## Memory
 
-- `configTOTAL_HEAP_SIZE` = 10 KB (heap_4). Newlib heap 0x200, MSP 0x400.
-- RAM static (data+bss) = 16 288 of 20 480 B (80 %), heap входит в bss.
+- `configTOTAL_HEAP_SIZE` = 2 KB (heap_4, с 0.6.0; было 10 KB). Newlib heap 0x200, MSP 0x400.
+- RAM (data+bss+heap+MSP) = 9 768 of 20 480 B (48 %), было 17 248. Flash 28 660 B.
+- Облегчение (ADR-022): статические стеки и объекты, `configUSE_NEWLIB_REENTRANT=0`
+  (−300 B на задачу; лог защищён мьютексом), таймерная задача 80 слов, очередь таймеров 2.
+  `configMAX_PRIORITIES` остаётся 56 — этого требует CMSIS-RTOS2 (`osPriority*`).
 - Пороги: min free heap > 1024 B ок, < 512 B риск;
   stack watermark > 256 B ок, < 128 B увеличить стек.
 - Лог UART3 каждые 5 s: `HeapB`, `HeapU`, `StkB`, `StkU`
@@ -55,7 +62,7 @@ DMA: нет. Timers: TIM1 = HAL timebase (SysTick отдан FreeRTOS).
 ## Hooks
 
 `configCHECK_FOR_STACK_OVERFLOW = 2`, `configUSE_MALLOC_FAILED_HOOK = 1`.
-Оба hook в `main.c` (USER CODE 4) → `diag_fault()`: запись в `g_diag` (.noinit),
+Оба hook в `fw_rtos.c` → `diag_fault()`: запись в `g_diag` (.noinit),
 строка `FAULT` в UART3 (polling), IRQ off, вечный цикл. Так же HardFault /
 MemManage / BusFault / UsageFault (`DIAG_FAULT_ENTRY` в USER CODE `stm32f1xx_it.c`).
 

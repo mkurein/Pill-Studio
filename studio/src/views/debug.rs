@@ -39,6 +39,17 @@ enum Pane {
     Disassembly,
 }
 
+impl St {
+    /// Selected source lines and the stop line for the AI assistant ("" when nothing is open).
+    pub fn code_snippet(&self) -> String {
+        let mut out = self.source.snippet();
+        if !self.pc_txt.is_empty() {
+            out.push_str(&format!("Останов ядра: {}\n", self.pc_txt));
+        }
+        out
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     let p = sh.pal;
     egui::ScrollArea::vertical().show(ui, |ui| {

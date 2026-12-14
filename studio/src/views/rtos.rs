@@ -1,9 +1,11 @@
-//! FreeRTOS monitor: tasks with stack watermarks, heap, counters, history
-//! plots (from STATUS polling) and the data-flow diagram of the firmware.
+//! "Исполнение": how the firmware runs. FreeRTOS build — tasks with stack
+//! watermarks, heap, counters; superloop build — jobs, pass time, loop rate.
+//! History plots (from STATUS polling) and the data-flow diagram of each build.
 
 use crate::app::Shared;
 use crate::canvas::Canvas;
 use crate::core::proto::{self, CMD_STATUS};
+use crate::core::FwKind;
 use crate::fmt;
 use crate::theme::mix;
 use crate::widgets::*;
@@ -21,8 +23,27 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     if st.window_s == 0 {
         st.window_s = 120;
     }
+    let kind = sh.st.fw_kind();
+    let sl = kind == Some(FwKind::Superloop);
     egui::ScrollArea::vertical().show(ui, |ui| {
-        h1(ui, &p, "FreeRTOS 10.0.1", "heap_4 · тик 1 кГц · вытесняющая многозадачность · данные — команда STATUS и g_diag по SWD");
+        if sl {
+            h1(ui, &p, "Исполнение · суперцикл", "без FreeRTOS · один цикл в main() · задания uart / led / sys · данные — STATUS, TASKS, STATS и g_diag по SWD");
+        } else {
+            h1(ui, &p, "Исполнение · FreeRTOS 10.0.1", "heap_4 · тик 1 кГц · вытесняющая многозадачность · данные — команда STATUS и g_diag по SWD");
+        }
+        ui.horizontal(|ui| {
+            ui.label("Прошивка на плате:");
+            match kind {
+                Some(k) => badge(ui, &p, k.label(), if sl { p.sig } else { p.accent }),
+                None => {
+                    ui.label(RichText::new("ещё не известна — запросите PING или STATUS").color(p.muted));
+                }
+            }
+            ui.label(RichText::new("ⓘ").color(p.muted)).on_hover_text(
+                "Вид определяется по ответу PING (сборка суперцикла добавляет «superloop»), по g_diag.fw_kind через SWD \
+                 или по именам в ответе TASKS. Собрать другой вариант: «Обзор» → «Вариант прошивки».",
+            );
+        });
         ui.horizontal(|ui| {
             let mut on = sh.st.polling;
             if ui.checkbox(&mut on, "опрашивать STATUS").changed() {
@@ -64,7 +85,14 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         });
         ui.add_space(8.0);
         ui.columns(2, |cols| {
-            if let Some(t) = &sh.st.tasks {
+            if sl {
+                match &sh.st.tasks {
+                    Some(t) => card(&mut cols[0], &p, "Задания цикла (команда TASKS)", |ui| live_tasks(ui, sh, t)),
+                    None => card(&mut cols[0], &p, "Задания цикла", |ui| {
+                        para(ui, &p, "Включите опрос или нажмите «Запросить»: TASKS покажет время процессора по заданиям uart, led, sys и остаток цикла.");
+                    }),
+                }
+            } else if let Some(t) = &sh.st.tasks {
                 card(&mut cols[0], &p, "Задачи (команда TASKS)", |ui| live_tasks(ui, sh, t));
             } else {
             card(&mut cols[0], &p, "Задачи и стеки", |ui| {
@@ -83,7 +111,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                         gauge(ui, &p, frac, &format!("{} Б, свободно {} Б", used, free[i]), level(&p, frac), 190.0);
                         ui.end_row();
                     }
-                    for (name, prio, size, what) in [("IDLE", "0 (ядро)", 512, "простой, чистит удалённые задачи"), ("Tmr Svc", "2 (ядро)", 1024, "программные таймеры (не используются)")] {
+                    for (name, prio, size, what) in [("IDLE", "0 (ядро)", 512, "простой, чистит удалённые задачи"), ("Tmr Svc", "2 (ядро)", 320, "программные таймеры (не используются, стек урезан)")] {
                         ui.label(RichText::new(name).monospace().color(p.muted)).on_hover_text(what);
                         ui.label(RichText::new(prio).color(p.muted));
                         ui.label(RichText::new(fmt::bytes(size)).color(p.muted));
@@ -97,7 +125,11 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 }
             });
             }
-            card(&mut cols[1], &p, "Куча FreeRTOS (heap_4, 10 КБ)", |ui| {
+            if sl {
+                card(&mut cols[1], &p, "Проход цикла", |ui| superloop_card(ui, sh));
+                return;
+            }
+            card(&mut cols[1], &p, &format!("Куча FreeRTOS (heap_4, {})", fmt::bytes(proto::heap_total())), |ui| {
                 let heap_total = proto::heap_total();
                 let used = heap_total - s.heap_free;
                 let peak = heap_total - s.heap_min;
@@ -105,15 +137,15 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 gauge(ui, &p, used as f32 / heap_total as f32, &format!("{} из {}", fmt::bytes(used), fmt::bytes(heap_total)), level(&p, used as f32 / heap_total as f32), ui.available_width());
                 ui.label("Максимум за всё время (xPortGetMinimumEverFreeHeapSize)");
                 gauge(ui, &p, peak as f32 / heap_total as f32, &format!("{} — свободно минимум {}", fmt::bytes(peak), fmt::bytes(s.heap_min)), level(&p, peak as f32 / heap_total as f32), ui.available_width());
-                para(ui, &p, "Из кучи выделены: стеки трёх задач (3.5 КБ) и задач ядра, их TCB, очередь uartQueue (100 Б) и мьютекс лога. Во время работы память не выделяется — график должен быть ровным. Рост «занято» = утечка.");
+                para(ui, &p, "С версии 0.6.0 из кучи берётся только defaultTask (её создаёт код CubeMX): стек 1 КБ и TCB. Стеки LedTask и Uart1Task, очередь uartQueue и мьютекс лога — статические, их видно в .map. Во время работы память не выделяется — график должен быть ровным. Рост «занято» = утечка.");
             });
         });
         if let Some((t, s)) = sh.st.stats {
             ui.add_space(8.0);
-            card(ui, &p, "Прерывания и главный стек (команда STATS)", |ui| activity(ui, sh, t, &s));
+            card(ui, &p, "Прерывания и главный стек (команда STATS)", |ui| activity(ui, sh, t, &s, sl));
         }
         ui.add_space(8.0);
-        plots(ui, sh, st);
+        plots(ui, sh, st, sl);
         if let Some(d) = &sh.st.diag {
             ui.add_space(8.0);
             card(ui, &p, "g_diag (по SWD, .noinit)", |ui| {
@@ -122,10 +154,19 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     kv(ui, &p, "последний сбой", if d.has_fault() { d.error_name().to_string() } else { "нет".into() });
                     kv(ui, &p, "rx_overflow", d.rx_overflow.to_string());
                     kv(ui, &p, "last_cmd", format!("0x{:02X}", d.last_cmd));
+                    if d.fw_kind == FwKind::Superloop {
+                        ui.end_row();
+                        kv(ui, &p, "проходов цикла", d.loop_count.to_string());
+                        kv(ui, &p, "проход: последний / самый долгий", format!("{} / {} мкс", d.loop_last_us, d.loop_max_us));
+                    }
                     if d.has_counters() {
                         ui.end_row();
                         kv(ui, &p, "сбросов с подачи питания", format!("программных {} · NRST {} · просадок питания {} · сторожевых {}", d.rst_soft, d.rst_pin, d.rst_power, d.rst_wdg));
-                        kv(ui, &p, "пик очереди uartQueue", format!("{} из 100 байт", d.queue_peak));
+                        if d.fw_kind == FwKind::Superloop {
+                            kv(ui, &p, "пик кольцевого буфера RX", format!("{} из 128 байт", d.queue_peak));
+                        } else {
+                            kv(ui, &p, "пик очереди uartQueue", format!("{} из 100 байт", d.queue_peak));
+                        }
                         if d.msp_size > 0 {
                             ui.end_row();
                             kv(ui, &p, "главный стек (MSP), пик", format!("{} из {} Б", d.msp_size.saturating_sub(d.msp_free), d.msp_size));
@@ -135,7 +176,86 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             });
         }
         ui.add_space(8.0);
-        flow(ui, sh);
+        if sl {
+            flow_superloop(ui, sh);
+        } else {
+            flow(ui, sh);
+        }
+    });
+}
+
+/// Superloop timing: passes per second from STATS, the longest pass and the
+/// longest job from g_diag (SWD), with the 20 ms frame gap as the budget.
+fn superloop_card(ui: &mut egui::Ui, sh: &Shared) {
+    let p = sh.pal;
+    if let (Some((t, s)), Some((t0, s0))) = (sh.st.stats, sh.st.stats_prev) {
+        if t - t0 > 0.2 {
+            let rate = s.ctx_switches.wrapping_sub(s0.ctx_switches) as f64 / (t - t0);
+            kv(ui, &p, "проходов в секунду", format!("{rate:.0}"));
+            if rate > 0.0 {
+                kv(ui, &p, "средний проход", format!("{:.1} мкс", 1e6 / rate));
+            }
+        }
+    }
+    match sh.st.diag.as_ref().filter(|d| d.fw_kind == FwKind::Superloop) {
+        Some(d) => {
+            let budget = 20_000.0;
+            let frac = d.loop_max_us as f32 / budget;
+            ui.label("Самый долгий проход против паузы конца кадра (20 мс)");
+            gauge(ui, &p, frac, &format!("{} мкс из 20 000", d.loop_max_us), level(&p, frac), ui.available_width().min(360.0));
+            egui::Grid::new("jobs_max").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
+                for (i, (name, what)) in [("uart", "кадр и ответ"), ("led", "мигание"), ("sys", "лог Tick / DIAG / LOOP, сторож")].iter().enumerate() {
+                    ui.label(RichText::new(*name).monospace().strong()).on_hover_text(*what);
+                    ui.label(format!("до {} мкс", d.job_max_us[i]));
+                    ui.end_row();
+                }
+            });
+        }
+        None => hint(ui, &p, "Самый долгий проход и задания хранит g_diag: подключите SWD и нажмите «Прочитать g_diag по SWD»."),
+    }
+    hint(
+        ui,
+        &p,
+        "Ни одно задание не должно ждать: проход длиннее 20 мс склеит кадры, длиннее ~4 с — сброс сторожем. Дольше всех — sys: строка лога 115200 бод занимает около 10 мс.",
+    );
+}
+
+/// The superloop build: one loop, the RX interrupt fills a ring buffer.
+fn flow_superloop(ui: &mut egui::Ui, sh: &Shared) {
+    let p = sh.pal;
+    card(ui, &p, "Как устроена прошивка (суперцикл)", |ui| {
+        let (cv, _) = Canvas::new(ui, [0.0, 0.0, 1000.0, 250.0], 290.0);
+        let bx = |x: f32, y: f32, w: f32, t: &str, sub: &str, c| {
+            cv.rect(x, y, w, 56.0, 7.0, mix(c, 12.0, p.panel), Stroke::new(1.4, c));
+            cv.text_bold(x + w / 2.0, y + 20.0, Align2::CENTER_CENTER, t, 13.0, p.fg);
+            cv.text(x + w / 2.0, y + 40.0, Align2::CENTER_CENTER, sub, 10.5, p.fg2);
+        };
+        let ar = |pts: &[(f32, f32)], c| {
+            cv.line(pts, c, 2.0);
+            let (x, y) = pts[pts.len() - 1];
+            cv.line(&[(x - 8.0, y - 4.0), (x, y), (x - 8.0, y + 4.0)], c, 2.0);
+        };
+        bx(10.0, 20.0, 150.0, "ПК: UART1", "38400, кадры с CRC", p.clk);
+        bx(220.0, 20.0, 170.0, "USART1 IRQ", "байт + метка времени", p.pwr);
+        bx(450.0, 20.0, 150.0, "кольцо RX", "128 байт, без блокировок", p.sig);
+        bx(660.0, 20.0, 170.0, "задание uart", "каждый проход", p.accent);
+        ar(&[(160.0, 48.0), (220.0, 48.0)], p.clk);
+        ar(&[(390.0, 48.0), (450.0, 48.0)], p.pwr);
+        ar(&[(600.0, 48.0), (660.0, 48.0)], p.sig);
+        bx(860.0, 20.0, 130.0, "FRAM (SPI1)", "команда 0x02", p.dig);
+        ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        cv.rect(200.0, 135.0, 650.0, 100.0, 10.0, mix(p.accent, 5.0, p.panel), Stroke::new(1.2, p.accent));
+        cv.text_bold(215.0, 148.0, Align2::LEFT_TOP, "for (;;) в main() — fw_superloop.c", 12.0, p.accent);
+        bx(215.0, 168.0, 190.0, "uart", "дренаж кольца, 20 мс = конец", p.accent);
+        bx(425.0, 168.0, 190.0, "led · раз в 1 с", "PC13", p.warn);
+        bx(635.0, 168.0, 200.0, "sys · раз в 1 с", "лог, heartbeat, сторож", p.refc);
+        cv.line(&[(745.0, 76.0), (745.0, 110.0), (85.0, 110.0), (85.0, 76.0)], p.accent, 2.0);
+        cv.line(&[(77.0, 84.0), (85.0, 76.0), (93.0, 84.0)], p.accent, 2.0);
+        cv.text(415.0, 104.0, Align2::CENTER_BOTTOM, "ответ 01 · статус · данные · CRC", 11.0, p.accent);
+        cv.text(10.0, 175.0, Align2::LEFT_TOP, "время прохода", 11.0, p.fg2);
+        cv.text(10.0, 192.0, Align2::LEFT_TOP, "→ g_diag.loop_*", 11.0, p.fg2);
+        cv.text(870.0, 175.0, Align2::LEFT_TOP, "сбой → FAULT", 11.0, p.err);
+        cv.text(870.0, 192.0, Align2::LEFT_TOP, "+ g_diag (.noinit)", 11.0, p.err);
     });
 }
 
@@ -148,7 +268,7 @@ fn metric(ui: &mut egui::Ui, sh: &Shared, title: &str, value: &str, sub: &str) {
     });
 }
 
-fn plots(ui: &mut egui::Ui, sh: &Shared, st: &St) {
+fn plots(ui: &mut egui::Ui, sh: &Shared, st: &St, sl: bool) {
     let p = sh.pal;
     let Some(last) = sh.samples.back() else { return };
     let t_end = last.t;
@@ -157,17 +277,23 @@ fn plots(ui: &mut egui::Ui, sh: &Shared, st: &St) {
         sh.samples.iter().filter(|x| x.t >= t0).map(|x| [x.t - t_end, f(&x.st)]).collect::<Vec<_>>().into()
     };
     ui.columns(2, |cols| {
-        card(&mut cols[0], &p, "Свободно в стеках задач, байт", |ui| {
+        card(&mut cols[0], &p, if sl { "Свободно в главном стеке (MSP), байт" } else { "Свободно в стеках задач, байт" }, |ui| {
             Plot::new("stk").height(190.0).legend(Legend::default()).allow_scroll(false).x_axis_label("с").show(ui, |pu| {
+                if sl {
+                    pu.line(Line::new("MSP", pts(&|s| s.stack_free_default as f64)).color(p.accent));
+                    return;
+                }
                 pu.line(Line::new("defaultTask", pts(&|s| s.stack_free_default as f64)).color(p.accent));
                 pu.line(Line::new("LedTask", pts(&|s| s.stack_free_led as f64)).color(p.sig));
                 pu.line(Line::new("Uart1Task", pts(&|s| s.stack_free_uart as f64)).color(p.clk));
             });
         });
-        card(&mut cols[1], &p, "Куча и обмен", |ui| {
+        card(&mut cols[1], &p, if sl { "Обмен" } else { "Куча и обмен" }, |ui| {
             Plot::new("heap").height(190.0).legend(Legend::default()).allow_scroll(false).x_axis_label("с").show(ui, |pu| {
-                pu.line(Line::new("куча свободно, Б", pts(&|s| s.heap_free as f64)).color(p.ok));
-                pu.line(Line::new("куча минимум, Б", pts(&|s| s.heap_min as f64)).color(p.warn));
+                if !sl {
+                    pu.line(Line::new("куча свободно, Б", pts(&|s| s.heap_free as f64)).color(p.ok));
+                    pu.line(Line::new("куча минимум, Б", pts(&|s| s.heap_min as f64)).color(p.warn));
+                }
                 pu.line(Line::new("кадров принято ×10", pts(&|s| s.rx_frames as f64 * 10.0)).color(p.refc));
                 pu.line(Line::new("ошибок CRC ×100", pts(&|s| s.rx_crc_err as f64 * 100.0)).color(p.err));
             });
@@ -219,7 +345,8 @@ fn live_tasks(ui: &mut egui::Ui, sh: &Shared, t: &proto::Tasks) {
     let p = sh.pal;
     let cpu = sh.st.tasks_prev.as_ref().map(|o| t.cpu_since(o)).unwrap_or_default();
     let share = |name: &str| cpu.iter().find(|c| c.0 == name).map(|c| c.1);
-    if let Some(idle) = share("IDLE") {
+    let sl = t.tasks.iter().any(|x| x.name == "loop");
+    if let Some(idle) = share(if sl { "loop" } else { "IDLE" }) {
         let load = 1.0 - idle;
         ui.horizontal(|ui| {
             ui.label("Загрузка процессора");
@@ -229,20 +356,30 @@ fn live_tasks(ui: &mut egui::Ui, sh: &Shared, t: &proto::Tasks) {
     let mut rows: Vec<&proto::TaskInfo> = t.tasks.iter().collect();
     rows.sort_by(|a, b| b.prio.cmp(&a.prio).then(a.name.cmp(&b.name)));
     egui::Grid::new("live_tasks").num_columns(5).striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
-        for h in ["Задача", "Состояние", "Приоритет", "Стек свободно (мин.)", "Время процессора"] {
+        let heads = if sl {
+            ["Задание", "В последнем проходе", "Приоритет", "Стек свободно (мин.)", "Время процессора"]
+        } else {
+            ["Задача", "Состояние", "Приоритет", "Стек свободно (мин.)", "Время процессора"]
+        };
+        for h in heads {
             ui.label(RichText::new(h).strong().color(p.fg2));
         }
         ui.end_row();
         for r in rows {
-            let kernel = r.name == "IDLE" || r.name.starts_with("Tmr");
+            let kernel = r.name == "IDLE" || r.name.starts_with("Tmr") || r.name == "loop";
             ui.label(RichText::new(&r.name).monospace().strong().color(if kernel { p.muted } else { p.fg }));
-            ui.label(RichText::new(proto::task_state_ru(r.state)).color(match r.state {
+            let state = if sl { if r.state == 0 { "выполнялось" } else { "ждёт своего времени" } } else { proto::task_state_ru(r.state) };
+            ui.label(RichText::new(state).color(match r.state {
                 0 => p.ok,
                 1 => p.accent,
                 _ => p.fg2,
             }));
-            ui.label(r.prio.to_string());
-            ui.label(RichText::new(format!("{} Б", r.stack_free)).monospace().color(if r.stack_free < 128 { p.err } else { p.fg }));
+            ui.label(if sl { "—".to_string() } else { r.prio.to_string() });
+            if sl && r.stack_free == 0 {
+                ui.label(RichText::new("общий MSP").small().color(p.muted));
+            } else {
+                ui.label(RichText::new(format!("{} Б", r.stack_free)).monospace().color(if r.stack_free < 128 { p.err } else { p.fg }));
+            }
             match share(&r.name) {
                 Some(s) => gauge(ui, &p, s, &format!("{:.1} %", s * 100.0), if kernel { p.muted } else { p.accent }, 150.0),
                 None => {
@@ -252,6 +389,10 @@ fn live_tasks(ui: &mut egui::Ui, sh: &Shared, t: &proto::Tasks) {
             ui.end_row();
         }
     });
+    if sl {
+        hint(ui, &p, "loop — время цикла между заданиями (опрос, «простой» суперцикла). Приоритетов нет: задания идут по очереди, каждое не должно ждать. Стек у всех один — MSP.");
+        return;
+    }
     hint(
         ui,
         &p,
@@ -261,7 +402,7 @@ fn live_tasks(ui: &mut egui::Ui, sh: &Shared, t: &proto::Tasks) {
 
 /// Interrupt counters with their rate, task switches and the main-stack
 /// high-water mark.
-fn activity(ui: &mut egui::Ui, sh: &Shared, t: f64, s: &proto::Stats) {
+fn activity(ui: &mut egui::Ui, sh: &Shared, t: f64, s: &proto::Stats, sl: bool) {
     let p = sh.pal;
     let prev = sh.st.stats_prev.filter(|(t0, _)| t - t0 > 0.2);
     ui.columns(2, |cols| {
@@ -273,13 +414,19 @@ fn activity(ui: &mut egui::Ui, sh: &Shared, t: f64, s: &proto::Stats) {
             ui.end_row();
             let old = prev.map(|(_, o)| o.rows());
             for (i, (name, what, total)) in s.rows().iter().enumerate() {
-                ui.label(RichText::new(*name).monospace().strong()).on_hover_text(*what);
+                // the superloop build has no SysTick and counts loop passes in place of task switches
+                let (name, what) = match (sl, i) {
+                    (true, 0) => ("SysTick", "не используется: FreeRTOS в этой сборке нет, тик HAL идёт от TIM1"),
+                    (true, 4) => ("проходы цикла", "сколько раз выполнен for(;;) суперцикла"),
+                    _ => (*name, *what),
+                };
+                ui.label(RichText::new(name).monospace().strong()).on_hover_text(what);
                 ui.label(RichText::new(total.to_string()).monospace());
                 match (prev, &old) {
                     (Some((t0, _)), Some(o)) => {
                         let rate = total.wrapping_sub(o[i].2) as f64 / (t - t0);
                         // both ticks must run at 1 kHz; anything else is a fault of the clock setup
-                        let off = i < 2 && !(900.0..1100.0).contains(&rate);
+                        let off = i < 2 && !(sl && i == 0) && !(900.0..1100.0).contains(&rate);
                         ui.label(RichText::new(format!("{rate:.0}")).monospace().color(if off { p.err } else { p.fg }));
                     }
                     _ => {

@@ -30,9 +30,12 @@ pub struct SimBoard {
     last_blink_s: u64,
     pending_log: Vec<String>,
     act_pin: bool,
+    /// Answer like the superloop build (make VARIANT=superloop) instead of FreeRTOS.
+    pub superloop: bool,
 }
 
 pub const SIM_VERSION: &str = "sim-1.0 (виртуальная плата)";
+pub const SIM_VERSION_SL: &str = "sim-1.0 (виртуальная плата) superloop";
 
 impl Default for SimBoard {
     fn default() -> Self {
@@ -64,6 +67,7 @@ impl SimBoard {
             last_blink_s: 0,
             pending_log: vec![],
             act_pin: false,
+            superloop: false,
         };
         s.boot();
         s
@@ -71,6 +75,28 @@ impl SimBoard {
 
     fn uptime_ms(&self) -> u32 {
         self.boot_at.elapsed().as_millis() as u32
+    }
+
+    pub fn version(&self) -> &'static str {
+        if self.superloop { SIM_VERSION_SL } else { SIM_VERSION }
+    }
+
+    /// Switch between the FreeRTOS and the superloop build: a "reflash", so the board reboots.
+    pub fn set_superloop(&mut self, on: bool) {
+        if self.superloop != on {
+            self.superloop = on;
+            self.reset_cause = 1 << 28;
+            self.boot();
+        }
+    }
+
+    /// Superloop timing as the firmware puts it in g_diag: passes, last, longest pass,
+    /// longest job (µs). A pass is ~6 µs; a reply to a frame makes the UART job long.
+    pub fn loop_stats(&self) -> (u32, u32, u32, [u32; 3]) {
+        let up = self.uptime_ms();
+        let uart = if self.rx_frames > 0 { 2_600 + self.rx_frames.min(60) * 40 } else { 9 };
+        let sys = if up >= 5_000 { 19_800 } else { 1_150 };
+        (up.wrapping_mul(160), 6, uart.max(sys) + 30, [uart, 14, sys])
     }
 
     fn boot(&mut self) {
@@ -87,7 +113,7 @@ impl SimBoard {
         self.last_blink_s = 0;
         self.pending_log.push(format!(
             "BOOT fw={} rst=0x{:08X} boot={}",
-            SIM_VERSION, self.reset_cause, self.boot_count
+            self.version(), self.reset_cause, self.boot_count
         ));
         let nor = super::boards::cur().family == Family::F4;
         self.pending_log.push(format!(
@@ -97,8 +123,12 @@ impl SimBoard {
             if nor && self.fram_present { "W25Q64" } else { "FRAM" },
             if nor && self.fram_present { "EF4017" } else { "000000" }
         ));
-        self.pending_log.push("Default Task running...".into());
-        self.pending_log.push("Uart1Task started".into());
+        if self.superloop {
+            self.pending_log.push("Superloop running...".into());
+        } else {
+            self.pending_log.push("Default Task running...".into());
+            self.pending_log.push("Uart1Task started".into());
+        }
     }
 
     /// Advance time: LED blinking, Tick/DIAG lines. Returns new log lines.
@@ -128,6 +158,13 @@ impl SimBoard {
                     st.rx_crc_err,
                     st.uart_err
                 ));
+                if self.superloop {
+                    let (n, last, max, j) = self.loop_stats();
+                    self.pending_log.push(format!(
+                        "LOOP n={n} last_us={last} max_us={max} uart_us={} led_us={} sys_us={}",
+                        j[0], j[1], j[2]
+                    ));
+                }
             }
         }
         std::mem::take(&mut self.pending_log)
@@ -136,17 +173,39 @@ impl SimBoard {
     pub fn status(&self) -> Status {
         let t = self.t0.elapsed().as_secs_f64();
         let wobble = ((t * 0.7).sin() * 24.0) as i32;
-        let heap_free = (heap_total() as i32 - 7_840 - wobble.abs()) as u32;
+        let heap_free = (heap_total() as i32 - 1_240 - wobble.abs()) as u32;
+        if self.superloop {
+            // no RTOS heap; one main stack for the loop and the interrupts
+            return Status {
+                uptime_ms: self.uptime_ms(),
+                reset_cause: self.reset_cause,
+                boot_count: self.boot_count,
+                heartbeat: self.uptime_ms() / 1000,
+                heap_free: 0,
+                heap_min: 0,
+                stack_free_default: 560,
+                stack_free_led: 0,
+                stack_free_uart: 0,
+                rx_frames: self.rx_frames,
+                rx_crc_err: self.rx_crc_err,
+                uart_err: self.uart_err,
+                queue_full: 0,
+                fram_ok: self.fram_ok,
+                fram_fail: self.fram_fail,
+                led_odr: self.led_odr as u8,
+                led_manual: self.led_manual as u8,
+            };
+        }
         Status {
             uptime_ms: self.uptime_ms(),
             reset_cause: self.reset_cause,
             boot_count: self.boot_count,
             heartbeat: self.uptime_ms() / 1000,
             heap_free,
-            heap_min: heap_free.min(heap_total() - 7_890 - self.heap_used_peak),
+            heap_min: heap_free.min(heap_total() - 1_290 - self.heap_used_peak),
             stack_free_default: 612,
-            stack_free_led: 388,
-            stack_free_uart: (1_404 - (self.rx_frames.min(40) * 2)) as u16,
+            stack_free_led: 260,
+            stack_free_uart: (380 - (self.rx_frames.min(40) * 2)) as u16,
             rx_frames: self.rx_frames,
             rx_crc_err: self.rx_crc_err,
             uart_err: self.uart_err,
@@ -229,7 +288,7 @@ impl SimBoard {
         let nargs = body.len() - 1;
         self.last_cmd = body[0] as u32;
         match body[0] {
-            CMD_PING => Self::reply(ST_OK, SIM_VERSION.as_bytes()),
+            CMD_PING => Self::reply(ST_OK, self.version().as_bytes()),
             CMD_LED => {
                 if nargs < 1 || body[1] > 2 {
                     return Self::reply(ST_BAD_ARG, &[]);
@@ -250,10 +309,11 @@ impl SimBoard {
             CMD_STATS => {
                 let up = self.uptime_ms();
                 let s = Stats {
-                    msp_free: 416,
+                    msp_free: if self.superloop { 560 } else { 416 },
                     msp_size: 1024,
-                    ctx_switches: up / 70 + self.rx_frames * 2,
-                    irq_systick: up,
+                    // superloop: loop passes; no SysTick without FreeRTOS
+                    ctx_switches: if self.superloop { self.loop_stats().0 } else { up / 70 + self.rx_frames * 2 },
+                    irq_systick: if self.superloop { 0 } else { up },
                     irq_tick: up + 3,
                     irq_usart1: self.rx_frames * 3 + self.rx_crc_err * 3 + self.uart_err,
                     pvd_count: 0,
@@ -265,14 +325,29 @@ impl SimBoard {
                 let up = self.uptime_ms().wrapping_mul(1000);
                 let uart = self.rx_frames.wrapping_mul(180);
                 let t = |name: &str, state, prio, free, run| TaskInfo { name: name.into(), state, prio, stack_free: free, run_us: run };
+                if self.superloop {
+                    // jobs of the loop, as fw_superloop.c reports them
+                    let secs = up / 1_000_000;
+                    let sys = secs.wrapping_mul(1_150) + secs / 5 * 18_000;
+                    let tasks = Tasks {
+                        run_us: up,
+                        tasks: vec![
+                            t("uart", 0, 0, 0, uart.wrapping_add(secs * 40)),
+                            t("led", 1, 0, 0, secs * 14),
+                            t("sys", 1, 0, 0, sys),
+                            t("loop", 0, 0, 560, up.wrapping_sub(uart).wrapping_sub(sys)),
+                        ],
+                    };
+                    return Self::reply(ST_OK, &tasks.encode());
+                }
                 let tasks = Tasks {
                     run_us: up,
                     tasks: vec![
-                        t("Uart1Tas", 0, 24, (1_404 - self.rx_frames.min(40) * 2) as u16, uart),
+                        t("Uart1Tas", 0, 25, (380 - self.rx_frames.min(40) * 2) as u16, uart),
                         t("IDLE", 1, 0, 300, up.wrapping_sub(uart).wrapping_sub(up / 200)),
                         t("defaultT", 2, 24, 612, up / 400),
-                        t("LedTask", 2, 8, 388, up / 400),
-                        t("Tmr Svc", 2, 2, 800, 0),
+                        t("LedTask", 2, 24, 260, up / 400),
+                        t("Tmr Svc", 2, 2, 200, 0),
                     ],
                 };
                 Self::reply(ST_OK, &tasks.encode())

@@ -109,6 +109,30 @@ fn project(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 sh.act(Act::Go(View::PrimGpt));
             }
         });
+        if cfg.has_variants() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Вариант прошивки").color(p.fg2));
+                let sl = cfg.superloop_build();
+                ui.add_enabled_ui(idle, |ui| {
+                    for (want, label, hint) in [
+                        (false, "FreeRTOS", "make → build/: задачи defaultTask, LedTask, Uart1Task"),
+                        (true, "Суперцикл", "make VARIANT=superloop → build/superloop/: один цикл без FreeRTOS"),
+                    ] {
+                        if ui.selectable_label(sl == want, label).on_hover_text(hint).clicked() && sl != want {
+                            let (cmd, elf) = cfg.variant_build(want);
+                            let mut c = cfg.clone();
+                            c.build_cmd = cmd;
+                            sh.act(Act::SaveCfg(Box::new(c)));
+                            sh.act(Act::ProjectElf(elf));
+                        }
+                    }
+                });
+                ui.label(RichText::new("ⓘ").color(p.muted)).on_hover_text(
+                    "Меняет команду сборки и путь к ELF. Протокол, лог и g_diag у вариантов одинаковые; \
+                     какой вариант стоит на плате, видно на экране «Исполнение».",
+                );
+            });
+        }
     }
 }
 

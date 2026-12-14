@@ -12,7 +12,7 @@ use crate::core::openocd::{OcdConfig, OpenOcd};
 use crate::core::proto::{self, *};
 use crate::core::sim::SimBoard;
 use crate::core::svd::Peripheral;
-use crate::core::{Diag, DIAG_WORDS};
+use crate::core::{Diag, DIAG_WORDS, DIAG_WORDS_MAX};
 use eframe::egui;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -81,6 +81,8 @@ pub enum Job {
     Flash(Config),
     HilTest(Config),
     SimFram(bool),
+    /// The virtual board answers like the superloop build (true) or FreeRTOS.
+    SimSuperloop(bool),
     /// Drop every virtual-board link. Real UART and OpenOCD stay open.
     SimStop,
     /// Another board was selected (`boards::cur()` is already switched): close
@@ -151,6 +153,8 @@ pub struct State {
     pub elf_mtime: Option<u64>,
     pub ocd_console: Vec<String>,
     pub sim_fram: bool,
+    /// The virtual board plays the superloop build.
+    pub sim_superloop: bool,
     /// Results of the reliability test, in the order run.
     pub robust: Vec<RobustRow>,
     /// Cases still queued (progress while the test runs).
@@ -227,6 +231,20 @@ impl State {
         self.proto.as_deref() == Some("виртуальная плата")
             || self.log.as_deref() == Some("виртуальная плата")
             || self.swd.as_deref() == Some("виртуальная плата")
+    }
+
+    /// FreeRTOS or superloop, from what the board told last: PING over UART1,
+    /// `g_diag.fw_kind` over SWD, or the job names in the TASKS reply.
+    /// `None` until one of them was read.
+    pub fn fw_kind(&self) -> Option<crate::core::FwKind> {
+        use crate::core::FwKind;
+        if let Some(v) = &self.fw {
+            return Some(FwKind::from_ping(v));
+        }
+        if let Some(t) = &self.tasks {
+            return Some(if t.tasks.iter().any(|x| x.name == "loop") { FwKind::Superloop } else { FwKind::Rtos });
+        }
+        self.diag.as_ref().filter(|d| d.valid()).map(|d| d.fw_kind)
     }
 }
 
@@ -1418,7 +1436,8 @@ impl Eng {
         if self.profile != FirmwareProfile::PrimGpt
             && matches!(job, Job::ProtoOpen(_) | Job::ProtoSim | Job::LogOpen(_) | Job::LogSim
                 | Job::SwdSim | Job::Send { .. } | Job::Poll(true) | Job::Stress(_)
-                | Job::Plan { .. } | Job::Robust(_) | Job::ReadDiag | Job::HilTest(_) | Job::SimFram(_))
+                | Job::Plan { .. } | Job::Robust(_) | Job::ReadDiag | Job::HilTest(_) | Job::SimFram(_)
+                | Job::SimSuperloop(_))
         {
             self.toast(Tone::Warn, "Действие доступно в профиле primGPT");
             return;
@@ -1707,8 +1726,17 @@ impl Eng {
             Job::ReadDiag => {
                 if matches!(self.swd, Some(Swd::Sim)) {
                     let s = self.sim.status();
+                    let (loop_count, loop_last_us, loop_max_us, job_max_us) = self.sim.loop_stats();
+                    let sl = self.sim.superloop;
                     self.st.diag = Some(Diag {
                         magic: crate::core::DIAG_MAGIC,
+                        fw_kind: if sl { crate::core::FwKind::Superloop } else { crate::core::FwKind::Rtos },
+                        loop_count: if sl { loop_count } else { 0 },
+                        loop_last_us: if sl { loop_last_us } else { 0 },
+                        loop_max_us: if sl { loop_max_us } else { 0 },
+                        job_max_us: if sl { job_max_us } else { [0; 3] },
+                        msp_size: 1024,
+                        msp_free: if sl { 560 } else { 416 },
                         boot_count: s.boot_count,
                         reset_cause: s.reset_cause,
                         heartbeat: s.heartbeat,
@@ -1724,7 +1752,8 @@ impl Eng {
                     self.toast(Tone::Warn, "В ELF нет символа g_diag — соберите прошивку этой ветки");
                     return;
                 };
-                match self.swd_read(sym.addr, DIAG_WORDS) {
+                let words = if sym.size >= 4 { (sym.size / 4).clamp(24, DIAG_WORDS_MAX) } else { DIAG_WORDS };
+                match self.swd_read(sym.addr, words) {
                     Ok(w) => self.st.diag = Diag::from_words(&w),
                     Err(e) => self.toast(Tone::Err, e),
                 }
@@ -1880,6 +1909,17 @@ impl Eng {
             Job::SimFram(on) => {
                 self.sim.fram_present = on;
                 self.st.sim_fram = on;
+            }
+            Job::SimSuperloop(on) => {
+                self.sim.set_superloop(on);
+                self.st.sim_superloop = on;
+                if self.st.proto.as_deref() == Some("виртуальная плата") {
+                    self.st.fw = Some(self.sim.version().to_string());
+                    self.st.tasks = None;
+                    self.st.tasks_prev = None;
+                    self.st.stats = None;
+                    self.st.stats_prev = None;
+                }
             }
         }
     }

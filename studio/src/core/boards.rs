@@ -189,11 +189,12 @@ pub static BLUE_PILL: Profile = Profile {
     log_uart: "USART3",
     log_tx: "PB10",
     tasks: [
-        ("defaultTask", "Normal", 1024, "лог Tick/DIAG в UART3, heartbeat"),
-        ("LedTask", "Normal", 512, "мигание PC13 в авто-режиме"),
-        ("Uart1Task", "AboveNormal", 2048, "приём кадров UART1, команды"),
+        ("defaultTask", "Normal", 1024, "лог Tick/DIAG в UART3, heartbeat (стек из кучи)"),
+        ("LedTask", "Normal", 384, "мигание PC13 в авто-режиме (статический стек)"),
+        ("Uart1Task", "AboveNormal", 1024, "приём кадров UART1, команды (статический стек)"),
     ],
-    heap_total: 10 * 1024,
+    // 0.6.0: lean FreeRTOS, only defaultTask (CubeMX) takes its stack from the heap
+    heap_total: 2 * 1024,
     spi_mem: "FRAM 32 КБ",
     repo: "github.com/mkurein/Pill-Studio",
 };

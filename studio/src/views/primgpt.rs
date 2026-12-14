@@ -204,6 +204,14 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     if ui.checkbox(&mut fram, format!("виртуальная память ({}) установлена", crate::core::boards::cur().spi_mem)).on_hover_text("снимите — и посмотрите, как прошивка сообщает об отказе микросхемы").changed() {
                         sh.job(Job::SimFram(fram));
                     }
+                    let mut sl = sh.st.sim_superloop;
+                    if ui
+                        .checkbox(&mut sl, "виртуальная плата — сборка «суперцикл»")
+                        .on_hover_text("Отвечать как make VARIANT=superloop: задания вместо задач, нет кучи и SysTick. Смена — как перепрошивка, плата перезагрузится.")
+                        .changed()
+                    {
+                        sh.job(Job::SimSuperloop(sl));
+                    }
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
@@ -213,7 +221,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     if ui.button("Протокол →").clicked() {
                         sh.act(Act::Go(View::Proto));
                     }
-                    if ui.button("FreeRTOS →").clicked() {
+                    if ui.button("Исполнение →").clicked() {
                         sh.act(Act::Go(View::Rtos));
                     }
                 });

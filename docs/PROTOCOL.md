@@ -111,3 +111,11 @@ STATS: `msp_free`, `msp_size` (u16, байты: нетронутая часть 
 На UART1 больше нет текста: `printf` → UART3, `'S'` при старте убран.
 
 Теория таймаута кадра: [notes/README_UART.md](notes/README_UART.md).
+
+## Сборка «суперцикл» (0.6.0)
+
+Формат кадров тот же. Отличия значений (см. [SUPERLOOP.md](SUPERLOOP.md)):
+PING заканчивается на ` superloop`; в STATUS `heap_free`/`heap_min` = 0, а
+`stack_free_default` — свободно в главном стеке; в STATS `ctx_switches` — число
+проходов цикла, `irq_systick` = 0; TASKS возвращает задания `uart`, `led`, `sys`
+и `loop` (остаток цикла) с приоритетом 0.

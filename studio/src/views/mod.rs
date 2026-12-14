@@ -16,3 +16,5 @@ pub mod sources;
 pub mod swd_help;
 
 pub mod live;
+pub mod assistant;
+pub mod scope;

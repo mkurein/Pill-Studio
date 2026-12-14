@@ -3,14 +3,14 @@
 //! saves `NN_name.bmp` into `<dir>` and closes the window. No extra crates:
 //! the frames are written as plain 24-bit BMP.
 
-use crate::app::{View, NAV};
+use crate::app::{View, NAV, NAV_ENG};
 use eframe::egui::{self, ColorImage};
 use std::path::PathBuf;
 
 /// (view, dark theme): every screen dark, then every screen light.
 fn steps(primgpt: bool) -> Vec<(View, bool)> {
     [true, false].into_iter().flat_map(|dark| {
-        NAV.iter().filter(move |n| primgpt || !n.0.requires_primgpt()).map(move |n| (n.0, dark))
+        NAV.iter().chain(NAV_ENG).filter(move |n| primgpt || !n.0.requires_primgpt()).map(move |n| (n.0, dark))
     }).collect()
 }
 

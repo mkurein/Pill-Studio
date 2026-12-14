@@ -56,13 +56,44 @@ pub struct Diag {
     /// Main stack: bytes never used of `msp_size` watched below `_estack`.
     pub msp_free: u32,
     pub msp_size: u32,
+    /// How the firmware runs (0.6.0+; absent = FreeRTOS): words 39..45.
+    pub fw_kind: FwKind,
+    /// Superloop passes since boot, the last and the longest pass (µs).
+    pub loop_count: u32,
+    pub loop_last_us: u32,
+    pub loop_max_us: u32,
+    /// Longest run of the jobs UART, LED, system (µs).
+    pub job_max_us: [u32; 3],
+}
+
+/// FreeRTOS tasks or a bare-metal superloop (make VARIANT=superloop).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FwKind {
+    #[default]
+    Rtos,
+    Superloop,
+}
+
+impl FwKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rtos => "FreeRTOS",
+            Self::Superloop => "суперцикл",
+        }
+    }
+    /// The superloop build ends its PING reply with " superloop".
+    pub fn from_ping(version: &str) -> FwKind {
+        if version.trim_end().ends_with(" superloop") { Self::Superloop } else { Self::Rtos }
+    }
 }
 
 pub const DIAG_MAGIC: u32 = 0xD1A6_0005;
 /// Firmware before the reset counters: the first 24 words are the same.
 pub const DIAG_MAGIC_V2: u32 = 0xD1A6_0002;
 pub const DIAG_FAULT_MAGIC: u32 = 0x0FA0_17ED;
+/// Words of the record before the 0.6.0 fields; the symbol size tells the rest.
 pub const DIAG_WORDS: u32 = 39;
+pub const DIAG_WORDS_MAX: u32 = 46;
 
 impl Diag {
     pub fn from_words(w: &[u32]) -> Option<Diag> {
@@ -106,6 +137,11 @@ impl Diag {
             pvd_ms: x(32),
             msp_free: x(33),
             msp_size: x(34),
+            fw_kind: if x(39) == 1 { FwKind::Superloop } else { FwKind::Rtos },
+            loop_count: x(40),
+            loop_last_us: x(41),
+            loop_max_us: x(42),
+            job_max_us: [x(43), x(44), x(45)],
         })
     }
     pub fn valid(&self) -> bool {
@@ -117,7 +153,12 @@ impl Diag {
     }
     /// Names of the tasks in `wdg_missing`.
     pub fn wdg_missing_ru(&self) -> String {
-        let v: Vec<&str> = [(1, "defaultTask"), (2, "LedTask"), (4, "Uart1Task")].iter().filter(|(b, _)| self.wdg_missing & b != 0).map(|(_, n)| *n).collect();
+        let names = if self.fw_kind == FwKind::Superloop {
+            [(1, "задание sys"), (2, "задание led"), (4, "задание uart")]
+        } else {
+            [(1, "defaultTask"), (2, "LedTask"), (4, "Uart1Task")]
+        };
+        let v: Vec<&str> = names.iter().filter(|(b, _)| self.wdg_missing & b != 0).map(|(_, n)| *n).collect();
         if v.is_empty() {
             "не определена (завис сам контроль, сбой с выключенными прерываниями или проверка assert)".into()
         } else {
@@ -170,5 +211,22 @@ mod tests {
         let old = Diag::from_words(&w).unwrap();
         assert!(old.valid() && !old.has_counters());
         assert_eq!((old.rst_soft, old.queue_peak), (0, 0));
+        assert_eq!(old.fw_kind, FwKind::Rtos);
+    }
+
+    #[test]
+    fn superloop_record_and_ping() {
+        let mut w = vec![0u32; 46];
+        w[0] = DIAG_MAGIC;
+        w[30] = 4;
+        w[39] = 1;
+        w[42] = 1234;
+        w[43] = 900;
+        let d = Diag::from_words(&w).unwrap();
+        assert_eq!(d.fw_kind, FwKind::Superloop);
+        assert_eq!((d.loop_max_us, d.job_max_us[0]), (1234, 900));
+        assert_eq!(d.wdg_missing_ru(), "задание uart");
+        assert_eq!(FwKind::from_ping("ec55db1 Dec 14 2026 10:00:00 superloop"), FwKind::Superloop);
+        assert_eq!(FwKind::from_ping("ec55db1 Dec 14 2026 10:00:00"), FwKind::Rtos);
     }
 }

@@ -26,6 +26,7 @@ pub enum View {
     Regs,
     Proto,
     Rtos,
+    Scope,
     Log,
     Debug,
     Learn,
@@ -34,23 +35,29 @@ pub enum View {
 
 impl View {
     pub fn requires_primgpt(self) -> bool {
-        matches!(self, Self::PrimGpt | Self::Proto | Self::Rtos | Self::Log)
+        matches!(self, Self::PrimGpt | Self::Proto | Self::Rtos | Self::Scope | Self::Log)
     }
 }
 
-/// (view, icon, title, hint)
+/// (view, icon, title, hint). Everyday screens, always visible (as in H7 Studio).
 pub const NAV: &[(View, &str, &str, &str)] = &[
-    (View::Overview, "◉", "Обзор", "проект, сборка, сверка и подключение ST-Link"),
+    (View::Overview, "◉", "Обзор", "проект, вариант прошивки, сборка, сверка и подключение ST-Link"),
+    (View::PrimGpt, "◇", "primGPT", "UART, STATUS, симулятор и автотест"),
+    (View::Rtos, "⟳", "Исполнение", "FreeRTOS: задачи, стеки, куча · суперцикл: задания и время прохода"),
+    (View::Scope, "∿", "Осциллограф", "счётчики и запасы во времени, событие-триггер, запись и CSV"),
+    (View::Log, "☰", "Лог", "текстовый лог прошивки"),
+    (View::Debug, "⚙", "SWD-отладка", "ядро, исходники, переменные и точки останова"),
+];
+
+/// Screens for the firmware developer and hardware bring-up, in the folded
+/// "Инженерам" section.
+pub const NAV_ENG: &[(View, &str, &str, &str)] = &[
     (View::Board, "▦", "Плата", "выводы, функции, что подключено"),
     (View::Mcu, "◫", "Контроллер", "структура, память, тактирование"),
     (View::Memory, "▤", "Память и векторы", "где лежит код и данные, таблица прерываний"),
     (View::Boot, "▶", "Старт и сброс", "путь от сброса до задач, причины сброса, питание"),
     (View::Regs, "≣", "Регистры", "все регистры из SVD, живое чтение по SWD"),
     (View::Proto, "⇄", "UART-протокол", "команды, кадры, CRC, реакция платы"),
-    (View::Rtos, "⟳", "FreeRTOS", "задачи, стеки, куча, счётчики"),
-    (View::Log, "☰", "Лог", "текстовый лог прошивки"),
-    (View::Debug, "⚙", "SWD-отладка", "ядро, исходники, переменные и точки останова"),
-    (View::PrimGpt, "◇", "primGPT", "UART, STATUS, симулятор и автотест"),
     (View::Learn, "✎", "Справочник", "как устроен контроллер и этот проект"),
     (View::Settings, "⚒", "Настройки", "порты, OpenOCD, пути"),
 ];
@@ -73,6 +80,8 @@ pub enum Act {
     OpenPeriph(String),
     ClearTxns,
     ClearLog,
+    /// Open the AI assistant window with a fresh snapshot (if there is no draft).
+    Assistant,
 }
 
 pub struct Shared {
@@ -129,6 +138,7 @@ pub struct ViewState {
     pub regs: views::regs::St,
     pub proto: views::proto_view::St,
     pub rtos: views::rtos::St,
+    pub scope: views::scope::St,
     pub log: views::log::St,
     pub debug: views::debug::St,
     pub learn: views::learn::St,
@@ -147,6 +157,9 @@ pub struct App {
     worker: Worker,
     toasts: Vec<ToastMsg>,
     shots: Option<crate::shots::Shots>,
+    assistant: views::assistant::Panel,
+    /// The "Инженерам" section of the sidebar is unfolded.
+    eng_open: bool,
 }
 
 impl App {
@@ -174,6 +187,10 @@ impl App {
             worker.send(Job::LogSim);
             worker.send(Job::SwdSim);
             worker.send(Job::Poll(true));
+            // APP_SUPERLOOP=1: the virtual board plays the superloop build
+            if std::env::var_os("APP_SUPERLOOP").is_some() {
+                worker.send(Job::SimSuperloop(true));
+            }
         }
         App {
             sh: Shared {
@@ -194,6 +211,8 @@ impl App {
             worker,
             toasts: vec![],
             shots,
+            assistant: Default::default(),
+            eng_open: false,
         }
     }
 
@@ -335,6 +354,7 @@ impl App {
             }
             Act::ClearTxns => self.sh.txns.clear(),
             Act::ClearLog => self.sh.lines.clear(),
+            Act::Assistant => self.assistant.open_with(&self.sh, self.vs.debug.code_snippet()),
         }
     }
 
@@ -392,6 +412,13 @@ impl App {
                         if ui.button(if dark { "☀ Светлая" } else { "☾ Тёмная" }).clicked() {
                             sh.act(Act::Theme(!dark));
                         }
+                        if ui
+                            .button(RichText::new("✦ ИИ-помощник").color(p.accent))
+                            .on_hover_text("Снимок связи, сборки, g_diag, STATUS/TASKS/STATS, лога и выбранных строк кода — для Cursor, Codex, Ollama или OpenAI. Замеры до и после правки.")
+                            .clicked()
+                        {
+                            sh.act(Act::Assistant);
+                        }
                         if sh.busy {
                             ui.spinner();
                             if let Some(j) = &sh.st.job {
@@ -403,7 +430,12 @@ impl App {
             });
     }
 
-    fn sidebar(&self, ctx: &egui::Context) {
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        // a screen of the folded section was opened from elsewhere: show where it is
+        if NAV_ENG.iter().any(|(v, ..)| *v == self.sh.view) {
+            self.eng_open = true;
+        }
+        let eng_open = &mut self.eng_open;
         let sh = &self.sh;
         let p = sh.pal;
         egui::SidePanel::left("nav")
@@ -412,14 +444,18 @@ impl App {
             .frame(egui::Frame::new().fill(p.bg2).inner_margin(egui::Margin::symmetric(8, 10)))
             .show(ctx, |ui| {
                 let b = boards::cur();
-                for (v, icon, title, hint) in NAV {
+                let item = |ui: &mut egui::Ui, (v, icon, title, hint): &(View, &str, &str, &str)| {
                     if v.requires_primgpt() && !sh.primgpt() {
-                        continue;
+                        return;
                     }
                     let sel = sh.view == *v;
                     let title = match v {
                         View::Board => format!("{} {}", title, b.board),
                         View::Log => format!("{} {}", title, b.log_uart.replace("USART", "UART")),
+                        View::Rtos => match sh.st.fw_kind() {
+                            Some(k) if sh.primgpt() => format!("{} · {}", title, k.label()),
+                            _ => title.to_string(),
+                        },
                         _ => title.to_string(),
                     };
                     let text = RichText::new(format!("{}  {}", icon, title)).size(14.0).color(if sel { p.accent } else { p.fg });
@@ -429,6 +465,37 @@ impl App {
                     if r.clicked() {
                         sh.act(Act::Go(*v));
                     }
+                };
+                for e in NAV {
+                    item(ui, e);
+                }
+                ui.add_space(8.0);
+                let head = RichText::new(format!("{}  Инженерам", if *eng_open { "▾" } else { "▸" })).size(13.0).color(p.fg2);
+                if ui
+                    .add_sized([196.0, 24.0], egui::Button::new(head).frame(false))
+                    .on_hover_text("Плата, контроллер, память, старт, регистры, протокол, справочник и настройки")
+                    .clicked()
+                {
+                    *eng_open = !*eng_open;
+                }
+                if *eng_open {
+                    for e in NAV_ENG {
+                        item(ui, e);
+                    }
+                }
+                if sh.st.proto.is_none() && sh.st.swd.is_none() && sh.view == View::Overview {
+                    ui.add_space(10.0);
+                    egui::Frame::new().fill(p.panel).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                        ui.label(RichText::new("С чего начать").strong().color(p.fg));
+                        for line in [
+                            "1. Выберите проект и вариант прошивки на «Обзоре».",
+                            "2. Подключите ST-Link и USB-UART или виртуальную плату на «primGPT».",
+                            "3. «Исполнение» и «Осциллограф» покажут, как работает прошивка.",
+                            "4. ✦ ИИ-помощник соберёт всё в один запрос.",
+                        ] {
+                            ui.label(RichText::new(line).small().color(p.fg2));
+                        }
+                    });
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.hyperlink_to(RichText::new(b.repo).small(), format!("https://{}", b.repo));
@@ -506,12 +573,17 @@ impl eframe::App for App {
                     View::Regs => views::regs::show(ui, sh, &mut vs.regs),
                     View::Proto => views::proto_view::show(ui, sh, &mut vs.proto),
                     View::Rtos => views::rtos::show(ui, sh, &mut vs.rtos),
+                    View::Scope => views::scope::show(ui, sh, &mut vs.scope),
                     View::Log => views::log::show(ui, sh, &mut vs.log),
                     View::Debug => views::debug::show(ui, sh, &mut vs.debug),
                     View::Learn => views::learn::show(ui, sh, &mut vs.learn),
                     View::Settings => views::settings::show(ui, sh, &mut vs.settings),
                 }
             });
+        {
+            let debug = &self.vs.debug;
+            self.assistant.window(ctx, &self.sh, || debug.code_snippet());
+        }
         self.show_toasts(ctx);
         let acts: Vec<Act> = self.sh.acts.borrow_mut().drain(..).collect();
         for a in acts {

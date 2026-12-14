@@ -32,6 +32,7 @@ import json
 import os
 import re
 import struct
+from contextlib import nullcontext
 import subprocess
 import sys
 import time
@@ -123,7 +124,7 @@ def frame(*payload: int) -> bytes:
 
 # --- config -------------------------------------------------------------------
 def load_cfg():
-    cfg = {"proto_port": None, "log_port": None,
+    cfg = {"fram": BOARD_ID != "f103", "proto_port": None, "log_port": None,
            "openocd": ["-f", "interface/stlink.cfg", "-c", "transport select hla_swd",
                        "-f", BOARD["target"]]}
     if os.path.exists(CFG_FILE):
@@ -316,11 +317,15 @@ def decode_status(payload: bytes):
 
 def read_log(port, seconds):
     s = open_serial(port, LOG_BAUD, timeout=0.1)
-    s.reset_input_buffer()
+    with s:
+        s.reset_input_buffer()
+        return collect_log(s, seconds)
+
+
+def collect_log(s, seconds):
     buf, t0 = b"", time.time()
     while time.time() - t0 < seconds:
         buf += s.read(512)
-    s.close()
     return buf.decode(errors="replace")
 
 
@@ -373,7 +378,12 @@ def run_tests(cfg, args):
 
     if not args.no_flash:
         try:
-            ok, out = flash(cfg, args.under_reset)
+            # Capture BOOT before OpenOCD resets the target.
+            with (open_serial(cfg["log_port"], LOG_BAUD, timeout=0.1)
+                  if cfg["log_port"] else nullcontext()) as log:
+                ok, out = flash(cfg, args.under_reset)
+                if ok and log is not None:
+                    log_text = collect_log(log, 2.5)
             rep.add("flash + verify", ok, None if ok else last_error(out))
             if not ok:
                 return rep
@@ -392,15 +402,14 @@ def run_tests(cfg, args):
             rep.add("swd: IDCODE read", False, str(e))
 
     # boot log (log UART) right after reset
-    log_text = ""
     if cfg["log_port"] and not args.no_flash and swd:
-        log_text = read_log(cfg["log_port"], 2.5)
         m = re.search(r"BOOT fw=(.+?) rst=", log_text)
         rep.add("log: BOOT line", bool(m), m.group(1) if m else repr(log_text[-200:]))
         rep.add("log: no FAULT", "FAULT" not in log_text)
-        mf = re.search(r"FRAM probe=(\w+) sr=(\S+)", log_text)
-        rep.add("log: FRAM probe at boot", (mf.group(1) == "OK") if mf else None,
-                mf.group(0) if mf else "no FRAM line")
+        if cfg.get("fram", True):
+            mf = re.search(r"FRAM probe=(\w+) sr=(\S+)", log_text)
+            rep.add("log: FRAM probe at boot", (mf.group(1) == "OK") if mf else None,
+                    mf.group(0) if mf else "no FRAM line")
     else:
         time.sleep(1.5)   # let the firmware boot
 
@@ -458,15 +467,16 @@ def run_tests(cfg, args):
         r = p.cmd(CMD_PING, *([0xAA] * 87))
         rep.add("uart1: 90-byte valid frame accepted", r["ok_crc"] and r["status"] == 0, r.get("status_name"))
 
-        # FRAM
-        r = p.cmd(CMD_FRAM, 1)
-        rep.add("fram: probe (WEL set/clear)", r["status"] == 0, "SR=" + r["payload"].hex())
-        r = p.cmd(CMD_FRAM, 0, wait=1.0)
-        rep.add("fram: write/read 'KUREIN'", r["status"] == 0, r["payload"])
-        r = p.cmd(CMD_FRAM, 2, wait=1.0)
-        pl = r["payload"]
-        rep.add("fram: 64-byte pattern test", r["status"] == 0,
-                f"mismatch={pl[0]} first={pl[1]} exp={pl[2]:02x} got={pl[3]:02x}" if len(pl) == 4 else r["raw"])
+        if cfg.get("fram", True):
+            # FRAM
+            r = p.cmd(CMD_FRAM, 1)
+            rep.add("fram: probe (WEL set/clear)", r["status"] == 0, "SR=" + r["payload"].hex())
+            r = p.cmd(CMD_FRAM, 0, wait=1.0)
+            rep.add("fram: write/read 'KUREIN'", r["status"] == 0, r["payload"])
+            r = p.cmd(CMD_FRAM, 2, wait=1.0)
+            pl = r["payload"]
+            rep.add("fram: 64-byte pattern test", r["status"] == 0,
+                    f"mismatch={pl[0]} first={pl[1]} exp={pl[2]:02x} got={pl[3]:02x}" if len(pl) == 4 else r["raw"])
 
         # stress: 50 pings back to back
         bad_n = 0
@@ -743,6 +753,8 @@ def main():
             else:
                 out(p.cmd(CMD_LED, {"off": 0, "on": 1, "auto": 2}[a.state]))
         elif a.cmd == "fram":
+            if not cfg.get("fram", True):
+                raise SystemExit("FRAM disabled for this board")
             out(need_proto().cmd(CMD_FRAM, a.sub, wait=1.0))
         elif a.cmd == "raw":
             out(need_proto().cmd(*bytes.fromhex(a.hex), wait=1.0))

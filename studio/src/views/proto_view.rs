@@ -84,6 +84,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             card(ui, &p, "Команды", |ui| {
                 egui::Grid::new("cmds").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     for c in CMDS {
+                        if c.body.first() == Some(&CMD_FRAM) && !(crate::core::boards::cur().id == crate::core::boards::BoardId::BlackPill) { continue; }
                         if ui.add_sized([110.0, 24.0], egui::Button::new(c.title)).on_hover_text(proto::hex(&frame(c.body))).clicked() {
                             sh.send(c.body.to_vec());
                         }

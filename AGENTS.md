@@ -1,7 +1,7 @@
 # AGENTS.md — primGPT
 
 STM32F103C8 (Blue Pill) + FreeRTOS 10.0.1 + HAL. UART1 38400 бинарные
-команды с CRC16-MODBUS, SPI FRAM 32 KB, UART3 115200 debug log.
+команды с CRC16-MODBUS, рабочая Blue Pill F103C8T без FRAM (не установлена и не планируется, проверки FRAM не запускать), UART3 115200 debug log.
 RAM 20 KB (heap 2 KB), Flash 64 KB. Три сборки: `make` — FreeRTOS,
 `make VARIANT=superloop` — суперцикл без FreeRTOS (`docs/SUPERLOOP.md`, ADR-022),
 `make VARIANT=embassy` — Rust + Embassy из `embassy/` (`docs/EMBASSY.md`, ADR-023).

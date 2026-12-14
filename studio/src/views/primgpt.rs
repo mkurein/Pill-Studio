@@ -176,7 +176,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                             if ui.button("LED мигает").on_hover_text("Авто: LedTask снова переключает светодиод раз в секунду.").clicked() {
                                 sh.send(vec![CMD_LED, 2]);
                             }
-                            if ui.button("FRAM тест").on_hover_text("Запись 64 байт во внешнюю SPI-память, чтение и сравнение, потом восстановление. На W25Q64 стирание сектора занимает десятки мс.").clicked() {
+                            if crate::core::boards::cur().id == crate::core::boards::BoardId::BlackPill && ui.button("FRAM тест").on_hover_text("Запись 64 байт во внешнюю SPI-память, чтение и сравнение, потом восстановление. На W25Q64 стирание сектора занимает десятки мс.").clicked() {
                                 sh.send(vec![CMD_FRAM, 2]);
                             }
                             if ui.button("Сброс платы").on_hover_text("Плата отвечает и перезапускается (NVIC_SystemReset): в логе BOOT, светодиод снова мигает.").clicked() {

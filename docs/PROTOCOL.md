@@ -1,5 +1,7 @@
 # Protocol — UART1
 
+На рабочем стенде F103C8T FRAM отсутствует. Команду 0x02 не отправлять, прошивка возвращает ST_UNKNOWN_CMD без обращения к SPI.
+
 Physical: USART1, PA9 TX / PA10 RX, 38400 8N1, no flow control.
 Если меняешь протокол — сначала этот документ, потом код
 (`Core/Inc/DataFile.h`) и константы хоста (`tools/hil.py`, `studio/`).

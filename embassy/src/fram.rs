@@ -33,6 +33,7 @@ impl Fram {
     pub fn new(spi: Spi<'static, Blocking, Master>, cs: Output<'static>) -> Self {
         let mut f = Fram { spi, cs, jedec: 0, is_nor: false };
         f.cs.set_high();
+        if cfg!(feature = "f103") { return f; }
         let mut id = [0u8; 3];
         f.cs.set_low();
         let _ = f.spi.blocking_write(&[RDID]);

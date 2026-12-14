@@ -14,6 +14,8 @@
 
 fram_t fram;
 static fram_cfg_t cfgFRAM;
+/* Workbench F103C8T has no external SPI memory. */
+static const int has_fram = 0;
 static volatile uint8_t led_manual = 0;   /* 1: LED driven by CMD_LED, 0: blinks */
 
 static uint8_t command[UART_BUF_SIZE];    /* frame being received */
@@ -22,6 +24,7 @@ static uint8_t cmd_overflow;
 
 void app_init(void)
 {
+    if (!has_fram) return;
     fram_cfg_setup(&cfgFRAM);
     fram_init(&fram, &cfgFRAM);
     uint8_t sr[2];
@@ -146,6 +149,7 @@ static void handle_frame(const uint8_t *cmd, uint16_t len)
         break;
 
     case CMD_FRAM: {
+        if (!has_fram) { status = ST_UNKNOWN_CMD; break; }
         uint8_t sub = nargs ? cmd[1] : 0;
         if (sub == 0) {
             static const char wr_data[7] = "KUREIN";

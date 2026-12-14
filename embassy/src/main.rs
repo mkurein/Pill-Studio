@@ -157,16 +157,18 @@ async fn main(spawner: Spawner) {
     let spi = spi::Spi::new_blocking(p.SPI1, p.PA5, p.PA7, p.PA6, scfg);
     let cs = Output::new(p.PA4, Level::High, Speed::Low);
     let mut mem = fram::Fram::new(spi, cs);
-    let (ok, sr) = mem.probe();
-    log!(
-        "FRAM probe={} sr={:02X}/{:02X} mem={} jedec={:06X}\r\n",
-        if ok { "OK" } else { "FAIL" },
-        sr[0],
-        sr[1],
-        mem.kind(),
-        mem.jedec
-    );
+    if !cfg!(feature = "f103") {
+        let (ok, sr) = mem.probe();
+        log!(
+            "FRAM probe={} sr={:02X}/{:02X} mem={} jedec={:06X}\r\n",
+            if ok { "OK" } else { "FAIL" },
+            sr[0],
+            sr[1],
+            mem.kind(),
+            mem.jedec
+        );
 
+    }
     static TX_BUF: StaticCell<[u8; 128]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
     let mut ucfg = usart::Config::default();
@@ -346,7 +348,7 @@ async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fr
             out.u8(board::led_odr());
             out.u8(LED_MANUAL.load(Ordering::Relaxed) as u8);
         }
-        CMD_FRAM => {
+        CMD_FRAM if !cfg!(feature = "f103") => {
             let sub = arg.unwrap_or(0);
             match sub {
                 0 => {

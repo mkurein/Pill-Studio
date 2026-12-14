@@ -77,3 +77,4 @@ Pill Studio (`studio/`, ADR-014): GUI на egui, виртуальная плат
 - [x] `UART_TIMEOUT_MS` 200 → 20 ms (ADR-002)
 - [x] `calculate_crc_for_2_bytes` реентерабельна (буфер вызывающего)
 - [x] 2026-09-22 Документация → схема `docs/` (ADR-009, ADR-010)
+- [x] F103C8T на работе без FRAM. Отключены обращения при запуске и тесты памяти. FreeRTOS 45/45, Superloop 46/46.

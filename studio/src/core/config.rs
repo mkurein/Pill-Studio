@@ -194,7 +194,14 @@ impl Config {
     /// script; returns true when that switched the board (then the caller
     /// reloads the SVD and closes the links). Err when `dir` is no project.
     pub fn use_project(&mut self, dir: &str) -> Result<bool, String> {
-        let p = Path::new(dir);
+        let dir = dir.trim();
+        // "~/..." typed by hand: the shell would expand it, the file system does not
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+        let expanded = match dir.strip_prefix("~") {
+            Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\')) => format!("{home}{rest}"),
+            _ => dir.to_string(),
+        };
+        let p = Path::new(&expanded);
         let board = board_of(p).ok_or_else(|| {
             let ld: Vec<&str> = BoardId::ALL.iter().map(|b| b.profile().marker).collect();
             format!("{dir}: не проект прошивки (нужны Core/ и {})", ld.join(" или "))

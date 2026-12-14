@@ -15,8 +15,6 @@ mod chip {
     pub const LOG_USART: usize = 0x4000_4800; // USART3, TX PB10
     /// DBGMCU_CR bit 8 DBG_IWDG_STOP: a breakpoint does not let the watchdog fire
     pub const DBG_IWDG: (usize, u32) = (0xE004_2004, 1 << 8);
-    /// SPI NOR (4 KB read-modify-write) needs RAM: only on the Black Pill, like SPI_NOR_SUPPORT in fram.h
-    pub const NOR_SUPPORT: bool = false;
 }
 
 #[cfg(feature = "f411")]
@@ -32,7 +30,6 @@ mod chip {
     pub const LOG_USART: usize = 0x4001_1400; // USART6, TX PA11
     /// DBGMCU_APB1_FZ bit 12 DBG_IWDG_STOP
     pub const DBG_IWDG: (usize, u32) = (0xE004_2008, 1 << 12);
-    pub const NOR_SUPPORT: bool = true;
 }
 
 pub use chip::*;

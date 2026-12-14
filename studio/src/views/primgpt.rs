@@ -176,8 +176,8 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                             if ui.button("LED мигает").on_hover_text("Авто: LedTask снова переключает светодиод раз в секунду.").clicked() {
                                 sh.send(vec![CMD_LED, 2]);
                             }
-                            if crate::core::boards::cur().id == crate::core::boards::BoardId::BlackPill && ui.button("FRAM тест").on_hover_text("Запись 64 байт во внешнюю SPI-память, чтение и сравнение, потом восстановление. На W25Q64 стирание сектора занимает десятки мс.").clicked() {
-                                sh.send(vec![CMD_FRAM, 2]);
+                            if crate::core::boards::cur().spi_mem.is_some() && ui.button("Тест SPI NOR").on_hover_text("Запись 64 байт во внешнюю SPI-память, чтение и сравнение, потом восстановление. На W25Q64 стирание сектора занимает десятки мс.").clicked() {
+                                sh.send(vec![CMD_NOR, 2]);
                             }
                             if ui.button("Сброс платы").on_hover_text("Плата отвечает и перезапускается (NVIC_SystemReset): в логе BOOT, светодиод снова мигает.").clicked() {
                                 sh.send(vec![CMD_RESET]);
@@ -200,9 +200,11 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     hint(ui, &p, "«LED вкл» и «LED выкл» включают ручной режим: светодиод перестаёт мигать, но программа не останавливается.");
                 }
                 if sh.st.proto.as_deref() == Some("виртуальная плата") {
-                    let mut fram = sh.st.sim_fram;
-                    if ui.checkbox(&mut fram, format!("виртуальная память ({}) установлена", crate::core::boards::cur().spi_mem)).on_hover_text("снимите — и посмотрите, как прошивка сообщает об отказе микросхемы").changed() {
-                        sh.job(Job::SimFram(fram));
+                    if let Some(chip) = crate::core::boards::cur().spi_mem {
+                        let mut present = sh.st.sim_nor;
+                        if ui.checkbox(&mut present, format!("виртуальная память ({chip}) установлена")).on_hover_text("снимите — и посмотрите, как прошивка сообщает об отказе микросхемы").changed() {
+                            sh.job(Job::SimNor(present));
+                        }
                     }
                     ui.horizontal_wrapped(|ui| {
                         use crate::core::FwKind;

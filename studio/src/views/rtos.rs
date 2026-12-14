@@ -81,11 +81,14 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             return;
         };
         ui.add_space(6.0);
-        ui.columns(4, |c| {
+        let has_nor = crate::core::boards::cur().spi_mem.is_some();
+        ui.columns(if has_nor { 4 } else { 3 }, |c| {
             metric(&mut c[0], sh, "Аптайм", &fmt::uptime(s.uptime_ms), &format!("heartbeat {}", s.heartbeat));
             metric(&mut c[1], sh, "Загрузок", &s.boot_count.to_string(), &proto::reset_cause_ru(s.reset_cause));
             metric(&mut c[2], sh, "Кадров UART1", &s.rx_frames.to_string(), &format!("CRC-ошибок {} · UART-ошибок {} · потерь {}", s.rx_crc_err, s.uart_err, s.queue_full));
-            metric(&mut c[3], sh, "FRAM-тесты", &format!("{} / {}", s.fram_ok, s.fram_fail), "успешно / неуспешно");
+            if has_nor {
+                metric(&mut c[3], sh, "Тесты SPI", &format!("{} / {}", s.spi_ok, s.spi_fail), "успешно / неуспешно");
+            }
         });
         ui.add_space(8.0);
         ui.columns(2, |cols| {
@@ -290,8 +293,10 @@ fn flow_embassy(ui: &mut egui::Ui, sh: &Shared) {
         ar(&[(160.0, 48.0), (220.0, 48.0)], p.clk);
         ar(&[(390.0, 48.0), (450.0, 48.0)], p.pwr);
         ar(&[(600.0, 48.0), (660.0, 48.0)], p.sig);
-        bx(860.0, 20.0, 130.0, "FRAM (SPI1)", "команда 0x02", p.dig);
-        ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        if crate::core::boards::cur().spi_mem.is_some() {
+            bx(860.0, 20.0, 130.0, "SPI NOR (SPI1)", "команда 0x02", p.dig);
+            ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        }
         cv.rect(200.0, 135.0, 650.0, 100.0, 10.0, mix(p.warn, 5.0, p.panel), Stroke::new(1.2, p.warn));
         cv.text_bold(215.0, 148.0, Align2::LEFT_TOP, "исполнитель Embassy — embassy/src/main.rs, сон в WFE", 12.0, p.warn);
         bx(215.0, 168.0, 190.0, "uart", "with_timeout(20 мс) = конец", p.accent);
@@ -329,8 +334,10 @@ fn flow_superloop(ui: &mut egui::Ui, sh: &Shared) {
         ar(&[(160.0, 48.0), (220.0, 48.0)], p.clk);
         ar(&[(390.0, 48.0), (450.0, 48.0)], p.pwr);
         ar(&[(600.0, 48.0), (660.0, 48.0)], p.sig);
-        bx(860.0, 20.0, 130.0, "FRAM (SPI1)", "команда 0x02", p.dig);
-        ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        if crate::core::boards::cur().spi_mem.is_some() {
+            bx(860.0, 20.0, 130.0, "SPI NOR (SPI1)", "команда 0x02", p.dig);
+            ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        }
         cv.rect(200.0, 135.0, 650.0, 100.0, 10.0, mix(p.accent, 5.0, p.panel), Stroke::new(1.2, p.accent));
         cv.text_bold(215.0, 148.0, Align2::LEFT_TOP, "for (;;) в main() — fw_superloop.c", 12.0, p.accent);
         bx(215.0, 168.0, 190.0, "uart", "дренаж кольца, 20 мс = конец", p.accent);
@@ -410,8 +417,10 @@ fn flow(ui: &mut egui::Ui, sh: &Shared) {
         ar(&[(160.0, 48.0), (220.0, 48.0)], p.clk);
         ar(&[(390.0, 48.0), (450.0, 48.0)], p.pwr);
         ar(&[(600.0, 48.0), (660.0, 48.0)], p.sig);
-        bx(860.0, 20.0, 130.0, "FRAM (SPI1)", "команда 0x02", p.dig);
-        ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        if crate::core::boards::cur().spi_mem.is_some() {
+            bx(860.0, 20.0, 130.0, "SPI NOR (SPI1)", "команда 0x02", p.dig);
+            ar(&[(830.0, 48.0), (860.0, 48.0)], p.accent);
+        }
         cv.line(&[(745.0, 76.0), (745.0, 110.0), (85.0, 110.0), (85.0, 76.0)], p.accent, 2.0);
         cv.line(&[(77.0, 84.0), (85.0, 76.0), (93.0, 84.0)], p.accent, 2.0);
         cv.text(415.0, 104.0, Align2::CENTER_BOTTOM, "ответ 01 · статус · данные · CRC", 11.0, p.accent);

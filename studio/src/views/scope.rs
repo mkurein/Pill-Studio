@@ -28,7 +28,8 @@ const CHANNELS: &[(&str, &str, &str, Get, bool)] = &[
     ("heap_min", "куча минимум", "Б", |s| s.heap_min as f64, true),
     ("heartbeat", "heartbeat", "с", |s| s.heartbeat as f64, false),
     ("led", "PC13 (1 = погашен)", "", |s| s.led_odr as f64, false),
-    ("fram_fail", "FRAM: неудачных тестов", "шт", |s| s.fram_fail as f64, false),
+    // Keep the existing CSV column name for exported recordings.
+    ("fram_fail", "SPI NOR: неудачных тестов", "шт", |s| s.spi_fail as f64, false),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -122,6 +123,8 @@ fn fires(trigger: Trigger, prev: &Status, s: &Status, first: Option<Get>, level:
 pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     let p = sh.pal;
     let sl = sh.st.fw_kind().is_some_and(FwKind::bare);
+    let has_nor = crate::core::boards::cur().spi_mem.is_some();
+    let visible = |c: &(&str, &str, &str, Get, bool)| !(sl && c.4) && (has_nor || c.0 != "fram_fail");
     h1(ui, &p, "Осциллограф", "поля STATUS во времени · общая ось времени, свой масштаб у каждого канала · частота = период опроса");
 
     // recording: append the samples that arrived since the last frame
@@ -140,7 +143,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     // trigger: the first new sample that matches freezes the window
     if st.armed {
         let new: Vec<_> = sh.samples.iter().filter(|x| x.t > st.armed_after).collect();
-        let first = CHANNELS.iter().zip(&st.on).find(|(_, on)| **on).map(|(c, _)| c.3);
+        let first = CHANNELS.iter().zip(&st.on).find(|(c, on)| **on && visible(c)).map(|(c, _)| c.3);
         let mut prev = sh.samples.iter().rev().find(|x| x.t <= st.armed_after).map(|x| x.st);
         for x in new {
             if let Some(pv) = prev {
@@ -255,8 +258,8 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Каналы:").color(p.fg2));
         for (i, c) in CHANNELS.iter().enumerate() {
-            if sl && c.4 {
-                continue; // no tasks and no heap in the superloop / Embassy build
+            if !visible(c) {
+                continue;
             }
             ui.checkbox(&mut st.on[i], c.1);
         }
@@ -274,7 +277,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     let link = egui::Id::new("scope_x");
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (i, c) in CHANNELS.iter().enumerate() {
-            if !st.on[i] || (sl && c.4) {
+            if !st.on[i] || !visible(c) {
                 continue;
             }
             let pts: PlotPoints = sh.samples.iter().filter(|x| x.t >= t0 && x.t <= t1).map(|x| [x.t - t1, (c.3)(&x.st)]).collect::<Vec<_>>().into();

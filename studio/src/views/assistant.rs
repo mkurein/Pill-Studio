@@ -369,7 +369,7 @@ pub fn snapshot(sh: &Shared, code: &str) -> String {
     if let Some(v) = &s.status {
         let _ = writeln!(
             out,
-            "STATUS: аптайм {} мс, heartbeat {}, куча свободно/мин {}/{} Б (из {}), стеки D/L/U {}/{}/{} Б, кадров {}, ошибок CRC {}, UART {}, потерь {}, FRAM {}/{}",
+            "STATUS: аптайм {} мс, heartbeat {}, куча свободно/мин {}/{} Б (из {}), стеки D/L/U {}/{}/{} Б, кадров {}, ошибок CRC {}, UART {}, потерь {}",
             v.uptime_ms,
             v.heartbeat,
             v.heap_free,
@@ -382,9 +382,10 @@ pub fn snapshot(sh: &Shared, code: &str) -> String {
             v.rx_crc_err,
             v.uart_err,
             v.queue_full,
-            v.fram_ok,
-            v.fram_fail
         );
+        if crate::core::boards::cur().spi_mem.is_some() {
+            let _ = writeln!(out, "SPI NOR: успешно {}, ошибок {}", v.spi_ok, v.spi_fail);
+        }
     }
     if let Some(t) = &s.tasks {
         let cpu = s.tasks_prev.as_ref().map(|o| t.cpu_since(o)).unwrap_or_default();

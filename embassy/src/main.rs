@@ -1,8 +1,7 @@
 //! primGPT firmware, third build: Rust + Embassy (make VARIANT=embassy).
 //!
 //! The same board behaviour as the FreeRTOS and superloop builds in C:
-//! UART1 38400 binary protocol with CRC16-MODBUS (docs/PROTOCOL.md), SPI FRAM
-//! (Blue Pill) or W25Q64 (Black Pill), the text log on USART3 / USART6, g_diag
+//! UART1 38400 binary protocol with CRC16-MODBUS (docs/PROTOCOL.md), W25Q64 (Black Pill), the text log on USART3 / USART6, g_diag
 //! in RAM that survives a reset, watchdog by task check-in, PVD, fault injection.
 //!
 //! Three async tasks on one executor:
@@ -19,17 +18,24 @@
 mod board;
 mod diag;
 mod exec;
-mod fram;
+#[cfg(feature = "f411")]
+mod nor;
+#[cfg(feature = "f411")]
+type Storage = nor::Nor;
+// The shared UART task takes no peripheral or storage space on Blue Pill.
+#[cfg(feature = "f103")]
+type Storage = ();
 
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Level, Output, Speed};
-use embassy_stm32::time::Hertz;
+#[cfg(feature = "f411")]
+use embassy_stm32::{spi, time::Hertz};
 use embassy_stm32::usart::{self, BufferedUart, BufferedUartRx, BufferedUartTx, UartTx};
 use embassy_stm32::mode::Async;
-use embassy_stm32::{bind_interrupts, dma, peripherals, spi};
+use embassy_stm32::{bind_interrupts, dma, peripherals};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::pipe::Pipe;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
@@ -54,13 +60,15 @@ bind_interrupts!(struct Irqs {
 // ---- protocol (Core/Inc/DataFile.h) ------------------------------------------
 const ID_BU: u8 = 0x01;
 const ST_OK: u8 = 0x00;
+#[cfg(feature = "f411")]
 const ST_FAIL: u8 = 0x01;
 const ST_BAD_ARG: u8 = 0x02;
 const ST_BAD_CRC: u8 = 0xE1;
 const ST_UNKNOWN_CMD: u8 = 0xE2;
 const ST_OVERFLOW: u8 = 0xE3;
 const CMD_PING: u8 = 0x01;
-const CMD_FRAM: u8 = 0x02;
+#[cfg(feature = "f411")]
+const CMD_NOR: u8 = 0x02;
 const CMD_STATUS: u8 = 0x03;
 const CMD_TASKS: u8 = 0x04;
 const CMD_STATS: u8 = 0x05;
@@ -152,12 +160,16 @@ async fn main(spawner: Spawner) {
         );
     }
 
-    let mut scfg = spi::Config::default();
-    scfg.frequency = Hertz(1_000_000);
-    let spi = spi::Spi::new_blocking(p.SPI1, p.PA5, p.PA7, p.PA6, scfg);
-    let cs = Output::new(p.PA4, Level::High, Speed::Low);
-    let mut mem = fram::Fram::new(spi, cs);
-    if !cfg!(feature = "f103") {
+    #[cfg(feature = "f103")]
+    let mem = ();
+    #[cfg(feature = "f411")]
+    let mem = {
+        let mut scfg = spi::Config::default();
+        scfg.frequency = Hertz(1_000_000);
+        let spi = spi::Spi::new_blocking(p.SPI1, p.PA5, p.PA7, p.PA6, scfg);
+        let cs = Output::new(p.PA4, Level::High, Speed::Low);
+        let mut mem = nor::Nor::new(spi, cs);
+        // Keep the legacy log prefix consumed by tools/hil.py.
         let (ok, sr) = mem.probe();
         log!(
             "FRAM probe={} sr={:02X}/{:02X} mem={} jedec={:06X}\r\n",
@@ -167,8 +179,8 @@ async fn main(spawner: Spawner) {
             mem.kind(),
             mem.jedec
         );
-
-    }
+        mem
+    };
     static TX_BUF: StaticCell<[u8; 128]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
     let mut ucfg = usart::Config::default();
@@ -239,7 +251,7 @@ async fn led_task() {
 }
 
 #[embassy_executor::task]
-async fn uart_task(mut rx: BufferedUartRx<'static>, mut tx: BufferedUartTx<'static>, mut mem: fram::Fram) {
+async fn uart_task(mut rx: BufferedUartRx<'static>, mut tx: BufferedUartTx<'static>, mut mem: Storage) {
     log!("Uart1Task started\r\n");
     let mut cmd = [0u8; UART_BUF_SIZE];
     let mut len = 0usize;
@@ -325,10 +337,12 @@ impl Buf {
     }
 }
 
-async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fram::Fram) {
+async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut Storage) {
     let nargs = cmd.len() - 3; // without CMD and CRC16
     let arg = if nargs > 0 { Some(cmd[1]) } else { None };
     let mut out = Buf { b: [0; UART_BUF_SIZE - 4], n: 0 };
+    #[cfg(feature = "f103")]
+    let _ = mem;
     let mut status = ST_OK;
     dset!(last_cmd, cmd[0] as u32);
 
@@ -349,36 +363,41 @@ async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fr
             out.u8(board::led_odr());
             out.u8(LED_MANUAL.load(Ordering::Relaxed) as u8);
         }
-        CMD_FRAM if !cfg!(feature = "f103") => {
+        #[cfg(feature = "f411")]
+        CMD_NOR => {
             let sub = arg.unwrap_or(0);
-            match sub {
-                0 => {
-                    let wr = *b"KUREIN\0";
-                    let mut rd = [0u8; 7];
-                    mem.write(0x0150, &wr).await;
-                    mem.read(0x0150, &mut rd);
-                    status = if rd == wr { ST_OK } else { ST_FAIL };
-                    out.bytes(&rd);
+            if !mem.is_nor {
+                status = ST_FAIL;
+            } else {
+                match sub {
+                    0 => {
+                        let wr = *b"KUREIN\0";
+                        let mut rd = [0u8; 7];
+                        mem.write(0x0150, &wr).await;
+                        mem.read(0x0150, &mut rd);
+                        status = if rd == wr { ST_OK } else { ST_FAIL };
+                        out.bytes(&rd);
+                    }
+                    1 => {
+                        let (ok, sr) = mem.probe();
+                        status = if ok { ST_OK } else { ST_FAIL };
+                        out.bytes(&sr);
+                    }
+                    2 => {
+                        let r = nor_pattern_test(mem).await;
+                        status = if r[0] == 0 { ST_OK } else { ST_FAIL };
+                        out.bytes(&r);
+                    }
+                    _ => status = ST_BAD_ARG,
                 }
-                1 => {
-                    let (ok, sr) = mem.probe();
-                    status = if ok { ST_OK } else { ST_FAIL };
-                    out.bytes(&sr);
-                }
-                2 => {
-                    let r = fram_pattern_test(mem).await;
-                    status = if r[0] == 0 { ST_OK } else { ST_FAIL };
-                    out.bytes(&r);
-                }
-                _ => status = ST_BAD_ARG,
             }
             if status != ST_BAD_ARG {
                 if status == ST_OK {
-                    dinc!(fram_ok);
+                    dinc!(spi_ok);
                 } else {
-                    dinc!(fram_fail);
+                    dinc!(spi_fail);
                 }
-                log!("TEST fram sub={} result={}\r\n", sub, if status == ST_OK { "OK" } else { "FAIL" });
+                log!("TEST nor sub={} result={}\r\n", sub, if status == ST_OK { "OK" } else { "FAIL" });
             }
         }
         CMD_STATUS => {
@@ -396,8 +415,8 @@ async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fr
             out.u32(dget!(rx_crc_err));
             out.u32(dget!(uart_err));
             out.u32(dget!(queue_full));
-            out.u32(dget!(fram_ok));
-            out.u32(dget!(fram_fail));
+            out.u32(dget!(spi_ok));
+            out.u32(dget!(spi_fail));
             out.u8(board::led_odr());
             out.u8(LED_MANUAL.load(Ordering::Relaxed) as u8);
         }
@@ -443,7 +462,8 @@ async fn handle_frame(cmd: &[u8], tx: &mut BufferedUartTx<'static>, mem: &mut fr
 }
 
 /// 64 B pseudo-random pattern at 0x7F00, verify, restore: [mismatches, first, expected, got]
-async fn fram_pattern_test(mem: &mut fram::Fram) -> [u8; 4] {
+#[cfg(feature = "f411")]
+async fn nor_pattern_test(mem: &mut Storage) -> [u8; 4] {
     const ADDR: u16 = 0x7F00;
     let mut saved = [0u8; 64];
     let mut pat = [0u8; 64];

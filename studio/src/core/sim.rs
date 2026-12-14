@@ -16,14 +16,13 @@ pub struct SimBoard {
     pub led_odr: bool,
     pub boot_count: u32,
     reset_cause: u32,
-    fram: Vec<u8>,
-    pub fram_present: bool,
+    pub nor_present: bool,
     rx_frames: u32,
     rx_crc_err: u32,
     rx_overflow: u32,
     uart_err: u32,
-    fram_ok: u32,
-    fram_fail: u32,
+    spi_ok: u32,
+    spi_fail: u32,
     heap_used_peak: u32,
     last_cmd: u32,
     last_tick_s: u64,
@@ -56,14 +55,13 @@ impl SimBoard {
             led_odr: true,
             boot_count: 0,
             reset_cause: (1 << 27) | (1 << 26),
-            fram: vec![0u8; 0x8000],
-            fram_present: true,
+            nor_present: true,
             rx_frames: 0,
             rx_crc_err: 0,
             rx_overflow: 0,
             uart_err: 0,
-            fram_ok: 0,
-            fram_fail: 0,
+            spi_ok: 0,
+            spi_fail: 0,
             heap_used_peak: 0,
             last_cmd: 0,
             last_tick_s: 0,
@@ -137,8 +135,8 @@ impl SimBoard {
         self.rx_crc_err = 0;
         self.rx_overflow = 0;
         self.uart_err = 0;
-        self.fram_ok = 0;
-        self.fram_fail = 0;
+        self.spi_ok = 0;
+        self.spi_fail = 0;
         self.led_manual = false;
         self.last_tick_s = 0;
         self.last_blink_s = 0;
@@ -146,14 +144,15 @@ impl SimBoard {
             "BOOT fw={} rst=0x{:08X} boot={}",
             self.version(), self.reset_cause, self.boot_count
         ));
-        let nor = super::boards::cur().family == Family::F4;
-        self.pending_log.push(format!(
-            "FRAM probe={} sr={} mem={} jedec={}",
-            if self.fram_present { "OK" } else { "FAIL" },
-            if self.fram_present { "02/00" } else { "FF/FF" },
-            if nor && self.fram_present { "W25Q64" } else { "FRAM" },
-            if nor && self.fram_present { "EF4017" } else { "000000" }
-        ));
+        if boards::cur().spi_mem.is_some() {
+            self.pending_log.push(format!(
+                "NOR probe={} sr={} mem={} jedec={}",
+                if self.nor_present { "OK" } else { "FAIL" },
+                if self.nor_present { "02/00" } else { "FF/FF" },
+                if self.nor_present { "W25Q64" } else { "unknown" },
+                if self.nor_present { "EF4017" } else { "000000" }
+            ));
+        }
         if self.embassy {
             self.pending_log.push("Embassy executor running...".into());
             self.pending_log.push("Uart1Task started".into());
@@ -230,8 +229,8 @@ impl SimBoard {
                 rx_crc_err: self.rx_crc_err,
                 uart_err: self.uart_err,
                 queue_full: 0,
-                fram_ok: self.fram_ok,
-                fram_fail: self.fram_fail,
+                spi_ok: self.spi_ok,
+                spi_fail: self.spi_fail,
                 led_odr: self.led_odr as u8,
                 led_manual: self.led_manual as u8,
             };
@@ -250,8 +249,8 @@ impl SimBoard {
             rx_crc_err: self.rx_crc_err,
             uart_err: self.uart_err,
             queue_full: 0,
-            fram_ok: self.fram_ok,
-            fram_fail: self.fram_fail,
+            spi_ok: self.spi_ok,
+            spi_fail: self.spi_fail,
             led_odr: self.led_odr as u8,
             led_manual: self.led_manual as u8,
         }
@@ -433,27 +432,26 @@ impl SimBoard {
                 self.boot();
                 Self::reply(ST_OK, &[])
             }
-            CMD_FRAM => {
+            CMD_NOR if boards::cur().spi_mem.is_some() => {
                 let sub = if nargs > 0 { body[1] } else { 0 };
                 let (st, payload) = match sub {
                     0 => {
                         let w = b"KUREIN\0";
-                        if self.fram_present {
-                            self.fram[0x150..0x157].copy_from_slice(w);
-                            (ST_OK, self.fram[0x150..0x157].to_vec())
+                        if self.nor_present {
+                            (ST_OK, w.to_vec())
                         } else {
                             (ST_FAIL, vec![0xFF; 7])
                         }
                     }
                     1 => {
-                        if self.fram_present {
+                        if self.nor_present {
                             (ST_OK, vec![0x02, 0x00])
                         } else {
                             (ST_FAIL, vec![0xFF, 0xFF])
                         }
                     }
                     2 => {
-                        if self.fram_present {
+                        if self.nor_present {
                             (ST_OK, vec![0, 0xFF, 0, 0])
                         } else {
                             (ST_FAIL, vec![64, 0, 0x2A, 0xFF])
@@ -462,12 +460,12 @@ impl SimBoard {
                     _ => return Self::reply(ST_BAD_ARG, &[]),
                 };
                 if st == ST_OK {
-                    self.fram_ok += 1;
+                    self.spi_ok += 1;
                 } else {
-                    self.fram_fail += 1;
+                    self.spi_fail += 1;
                 }
                 self.pending_log.push(format!(
-                    "TEST fram sub={} result={}",
+                    "TEST nor sub={} result={}",
                     sub,
                     if st == ST_OK { "OK" } else { "FAIL" }
                 ));
@@ -575,6 +573,33 @@ mod tests {
     }
 
     #[test]
+    fn blue_pill_has_no_external_memory() {
+        boards::set(boards::BoardId::BluePill);
+        let mut s = SimBoard::new();
+        assert!(!s.poll_log().iter().any(|l| l.contains("probe=")));
+        for sub in 0..=2 {
+            assert_eq!(cmd(&mut s, &[CMD_NOR, sub]).status, ST_UNKNOWN_CMD);
+        }
+        let payload = cmd(&mut s, &[CMD_STATUS]).payload;
+        assert_eq!(payload.len(), 56);
+        assert_eq!(&payload[46..54], &[0; 8]);
+    }
+
+    #[test]
+    fn black_pill_keeps_nor_commands() {
+        boards::set(boards::BoardId::BlackPill);
+        let mut s = SimBoard::new();
+        assert!(s.poll_log().iter().any(|l| l.contains("W25Q64")));
+        assert_eq!(cmd(&mut s, &[CMD_NOR, 0]).payload, b"KUREIN\0");
+        assert_eq!(cmd(&mut s, &[CMD_NOR, 1]).payload, [2, 0]);
+        assert_eq!(cmd(&mut s, &[CMD_NOR, 2]).payload, [0, 0xFF, 0, 0]);
+        s.nor_present = false;
+        assert_eq!(cmd(&mut s, &[CMD_NOR, 1]).status, ST_FAIL);
+        let st = Status::decode(&cmd(&mut s, &[CMD_STATUS]).payload).unwrap();
+        assert_eq!((st.spi_ok, st.spi_fail), (3, 1));
+    }
+
+    #[test]
     fn behaves_like_firmware() {
         let mut s = SimBoard::new();
         assert_eq!(cmd(&mut s, &[CMD_PING]).status, ST_OK);
@@ -588,7 +613,6 @@ mod tests {
         let st = Status::decode(&cmd(&mut s, &[CMD_STATUS]).payload).unwrap();
         assert_eq!(st.rx_crc_err, 1);
         assert_eq!(st.led_manual, 1);
-        assert_eq!(cmd(&mut s, &[CMD_FRAM, 0]).payload, b"KUREIN\0".to_vec());
         let boot = st.boot_count;
         cmd(&mut s, &[CMD_RESET]);
         let st2 = Status::decode(&cmd(&mut s, &[CMD_STATUS]).payload).unwrap();

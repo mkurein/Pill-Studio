@@ -12,6 +12,7 @@
 4. `04_FREERTOS_IN_THIS_PROJECT.md`
 5. `05_SPI_FRAM_DRIVER.md`
 6. `06_DEBUG_IN_CURSOR_OR_ANTIGRAVITY.md`
+7. [Как Rust проводит PING от окна до Blue Pill](07_RUST_FIRST_LESSON.md)
 
 Большой разбор всей прошивки: `PROJECT_FIRMWARE_LESSON.md`.
 Карта документации проекта: [../INDEX.md](../INDEX.md).

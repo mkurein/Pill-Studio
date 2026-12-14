@@ -80,7 +80,7 @@ pub enum Job {
     Build(Config),
     Flash(Config),
     HilTest(Config),
-    SimFram(bool),
+    SimNor(bool),
     /// The virtual board answers like this build (FreeRTOS, superloop, Embassy).
     SimKind(crate::core::FwKind),
     /// Drop every virtual-board link. Real UART and OpenOCD stay open.
@@ -152,7 +152,7 @@ pub struct State {
     /// When the loaded ELF was written, unix s.
     pub elf_mtime: Option<u64>,
     pub ocd_console: Vec<String>,
-    pub sim_fram: bool,
+    pub sim_nor: bool,
     /// The build the virtual board plays.
     pub sim_kind: crate::core::FwKind,
     /// Results of the reliability test, in the order run.
@@ -359,7 +359,7 @@ impl Worker {
             .spawn(move || {
                 let mut e = Eng {
                     t0: Instant::now(),
-                    st: State { poll_ms, sim_fram: true, ..Default::default() },
+                    st: State { poll_ms, sim_nor: true, ..Default::default() },
                     svd,
                     sim: SimBoard::new(),
                     proto: None,
@@ -722,7 +722,7 @@ impl Eng {
         self.out.txns.clear();
         self.out.lines.clear();
         self.out.samples.clear();
-        self.st = State { poll_ms: self.st.poll_ms, sim_fram: true, ..Default::default() };
+        self.st = State { poll_ms: self.st.poll_ms, sim_nor: true, ..Default::default() };
         self.invalidate_elf_state();
         self.last_watch = Instant::now();
         self.watch_project();
@@ -1438,7 +1438,7 @@ impl Eng {
         if self.profile != FirmwareProfile::PrimGpt
             && matches!(job, Job::ProtoOpen(_) | Job::ProtoSim | Job::LogOpen(_) | Job::LogSim
                 | Job::SwdSim | Job::Send { .. } | Job::Poll(true) | Job::Stress(_)
-                | Job::Plan { .. } | Job::Robust(_) | Job::ReadDiag | Job::HilTest(_) | Job::SimFram(_)
+                | Job::Plan { .. } | Job::Robust(_) | Job::ReadDiag | Job::HilTest(_) | Job::SimNor(_)
                 | Job::SimKind(_))
         {
             self.toast(Tone::Warn, "Действие доступно в профиле primGPT");
@@ -1745,8 +1745,8 @@ impl Eng {
                         heartbeat: s.heartbeat,
                         rx_frames: s.rx_frames,
                         rx_crc_err: s.rx_crc_err,
-                        fram_ok: s.fram_ok,
-                        fram_fail: s.fram_fail,
+                        spi_ok: s.spi_ok,
+                        spi_fail: s.spi_fail,
                         ..Default::default()
                     });
                     return;
@@ -1909,9 +1909,9 @@ impl Eng {
                     self.toast(Tone::Info, "Симуляция остановлена");
                 }
             }
-            Job::SimFram(on) => {
-                self.sim.fram_present = on;
-                self.st.sim_fram = on;
+            Job::SimNor(on) => {
+                self.sim.nor_present = on;
+                self.st.sim_nor = on;
             }
             Job::SimKind(kind) => {
                 self.sim.set_kind(kind);

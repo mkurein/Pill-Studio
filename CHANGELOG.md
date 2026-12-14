@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-14
+
+### Добавлено
+- Памятка рабочего стенда Blue Pill и регрессионных проверок [BLUE_PILL_DEBUG.md](BLUE_PILL_DEBUG.md),
+  ссылки в `AGENTS.md` и `docs/INDEX.md`.
+- В тестах Studio добавлен аппаратный тест `ping_bursts_on_hardware` (серии по 10 `PING`),
+  а `reliability_on_hardware` теперь падает при любом несовпадении ответа.
+
+### Исправлено
+- Стабилизированы запуск прошивки Rust/Embassy на Blue Pill (`platform-spin`, ADR-024) и
+  обработка плотных серий `PING` по UART1 во всех трёх сборках (FreeRTOS, Superloop, Embassy).
+- Прошивка Blue Pill по SWD из Studio выполняется через `program {...} verify; reset halt; resume`
+  для исключения ложного `PREV_FAULT` после записи Flash.
+- Отключены проверки внешней FRAM для Blue Pill F103C8T в прошивке, `tools/hil.py` и панели
+  команд Studio (оставлены только для Black Pill с W25Q64).
+- В `tools/hil.py` захват лога начинается до сброса платы, чтобы не терять строку `BOOT`.
+
 ## [0.6.1] - 2026-12-14
 
 ### Изменено

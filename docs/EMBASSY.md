@@ -2,8 +2,7 @@
 
 `make VARIANT=embassy` собирает прошивку на Rust из папки `embassy/` и кладёт ELF
 рядом с C-сборками: `build/embassy/primGPT.elf` (Blue Pill) или
-`build/embassy/primGPT_F411.elf` (Black Pill). Папка `embassy/` одинаковая в обоих
-репозиториях (этом и `../F411CE`), плату выбирает фича cargo: `f103` или `f411` (ADR-023).
+`build/embassy/primGPT_F411.elf` (Black Pill). В этом репозитории плату выбирает фича cargo: `f103` или `f411` (ADR-023).
 
 Протокол, лог, `g_diag` и проверки `tools/hil.py` те же, что у FreeRTOS и суперцикла.
 Pill Studio работает с ней без настройки: вид прошивки она узнаёт по PING.
@@ -70,7 +69,7 @@ HIL_VARIANT=embassy .venv/bin/python tools/hil.py test
 
 - `embassy/src/main.rs` — протокол (как `app.c`), задачи, лог
 - `embassy/src/diag.rs` — `g_diag`, сторож, PVD, HardFault, `panic`
-- `embassy/src/fram.rs` — FRAM / W25Q64 (как `fram.c`)
+- `embassy/src/nor.rs` — W25Q64 только на Black Pill. На Blue Pill SPI1 и PA4–PA7 не настраиваются, команда 0x02 возвращает 0xE2, оба счётчика внешней памяти остаются нулевыми.
 - `embassy/src/exec.rs` — хуки исполнителя, ответ TASKS
 - `embassy/src/board.rs` — частоты и адреса регистров F103 / F411
 

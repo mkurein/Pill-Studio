@@ -53,9 +53,9 @@ const CMDS: &[CmdDef] = &[
     CmdDef { title: "LED выкл", body: &[CMD_LED, 0], what: "PC13 = 1 → светодиод погашен (ручной режим)." },
     CmdDef { title: "LED авто", body: &[CMD_LED, 2], what: "Возврат мигания раз в секунду." },
     CmdDef { title: "LED_GET", body: &[CMD_LED_GET], what: "Ответ: уровень ODR PC13 и режим." },
-    CmdDef { title: "FRAM KUREIN", body: &[CMD_FRAM, 0], what: "Запись \"KUREIN\" по адресу 0x0150 и чтение обратно. В логе — TEST fram." },
-    CmdDef { title: "FRAM probe", body: &[CMD_FRAM, 1], what: "Есть ли микросхема: бит WEL ставится и снимается." },
-    CmdDef { title: "FRAM 64 Б", body: &[CMD_FRAM, 2], what: "Тест 64 байт по 0x7F00 с восстановлением содержимого." },
+    CmdDef { title: "SPI NOR KUREIN", body: &[CMD_NOR, 0], what: "Запись \"KUREIN\" по адресу 0x0150 и чтение обратно." },
+    CmdDef { title: "SPI NOR probe", body: &[CMD_NOR, 1], what: "Есть ли микросхема: бит WEL ставится и снимается." },
+    CmdDef { title: "SPI NOR 64 Б", body: &[CMD_NOR, 2], what: "Тест 64 байт по 0x7F00 с восстановлением содержимого." },
     CmdDef { title: "RESET", body: &[CMD_RESET], what: "Ответ, затем программный сброс: в логе новый BOOT, boot_count +1." },
 ];
 
@@ -84,7 +84,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             card(ui, &p, "Команды", |ui| {
                 egui::Grid::new("cmds").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                     for c in CMDS {
-                        if c.body.first() == Some(&CMD_FRAM) && !(crate::core::boards::cur().id == crate::core::boards::BoardId::BlackPill) { continue; }
+                        if c.body.first() == Some(&CMD_NOR) && crate::core::boards::cur().spi_mem.is_none() { continue; }
                         if ui.add_sized([110.0, 24.0], egui::Button::new(c.title)).on_hover_text(proto::hex(&frame(c.body))).clicked() {
                             sh.send(c.body.to_vec());
                         }
@@ -208,8 +208,8 @@ fn detail(ui: &mut egui::Ui, sh: &Shared, t: &Txn) {
         if cmd == Some(CMD_PING) && !payload.is_empty() {
             ui.label(format!("Версия: {}", String::from_utf8_lossy(payload)));
         }
-        if cmd == Some(CMD_FRAM) && !payload.is_empty() {
-            ui.label(format!("Данные FRAM: {}  «{}»", proto::hex(payload), String::from_utf8_lossy(payload).replace('\0', "·")));
+        if cmd == Some(CMD_NOR) && !payload.is_empty() {
+            ui.label(format!("Данные SPI NOR: {}  «{}»", proto::hex(payload), String::from_utf8_lossy(payload).replace('\0', "·")));
         }
         if cmd == Some(CMD_LED_GET) && payload.len() == 2 {
             ui.label(format!("PC13 ODR = {} ({}), режим: {}", payload[0], if payload[0] == 0 { "горит" } else { "погашен" }, if payload[1] == 1 { "ручной" } else { "мигание" }));
@@ -226,9 +226,10 @@ fn detail(ui: &mut egui::Ui, sh: &Shared, t: &Txn) {
                     ("stack D/L/U", format!("{}/{}/{}", s.stack_free_default, s.stack_free_led, s.stack_free_uart)),
                     ("rx / crc_err", format!("{}/{}", s.rx_frames, s.rx_crc_err)),
                     ("uart_err / queue_full", format!("{}/{}", s.uart_err, s.queue_full)),
-                    ("fram ok/fail", format!("{}/{}", s.fram_ok, s.fram_fail)),
+                    ("SPI ok/fail", format!("{}/{}", s.spi_ok, s.spi_fail)),
                 ];
-                for (i, (k, v)) in rows.iter().enumerate() {
+                let n = if crate::core::boards::cur().spi_mem.is_some() { rows.len() } else { rows.len() - 1 };
+                for (i, (k, v)) in rows[..n].iter().enumerate() {
                     ui.label(RichText::new(*k).monospace().color(p.muted));
                     ui.label(RichText::new(v).monospace());
                     if i % 2 == 1 {
@@ -249,7 +250,7 @@ fn detail(ui: &mut egui::Ui, sh: &Shared, t: &Txn) {
     if sh.st.log.is_none() {
         hint(ui, &p, &format!("Лог {log_uart} не подключён."));
     } else if lines.is_empty() {
-        hint(ui, &p, "Новых строк нет (для LED/PING это нормально; FRAM и RESET пишут в лог).");
+        hint(ui, &p, "Новых строк нет (для LED/PING это нормально; тест памяти на Black Pill и RESET пишут в лог).");
     }
     for l in lines {
         ui.label(RichText::new(format!("{}  {}", fmt::clock(l.t), l.text)).monospace().small());

@@ -421,7 +421,9 @@ fn prim_diag(ui: &mut egui::Ui, sh: &Shared) {
                 kv(ui, &p, "Heartbeat", d.heartbeat.to_string());
                 kv(ui, &p, "Кадров / CRC-ошибок / переполнений", format!("{} / {} / {}", d.rx_frames, d.rx_crc_err, d.rx_overflow));
                 kv(ui, &p, "Ошибок UART / потерь очереди", format!("{} / {}", d.uart_err, d.queue_full));
-                kv(ui, &p, "FRAM успешно / неуспешно", format!("{} / {}", d.fram_ok, d.fram_fail));
+                if crate::core::boards::cur().spi_mem.is_some() {
+                    kv(ui, &p, "SPI NOR успешно / неуспешно", format!("{} / {}", d.spi_ok, d.spi_fail));
+                }
             });
             if d.has_fault() {
                 ui.add_space(4.0);

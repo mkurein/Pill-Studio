@@ -128,7 +128,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     LogKind::Diag => p.clk,
                     LogKind::Fault | LogKind::PrevFault => p.err,
                     LogKind::Test => p.ok,
-                    LogKind::Fram => p.dig,
+                    LogKind::SpiMemory => p.dig,
                     LogKind::Other => p.fg,
                 };
                 ui.label(RichText::new(format!("{}  {}", fmt::clock(l.t), l.text)).monospace().color(c));

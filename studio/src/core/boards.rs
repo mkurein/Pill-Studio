@@ -89,7 +89,7 @@ pub struct Profile {
     pub tasks: [(&'static str, &'static str, u32, &'static str); 3],
     pub heap_total: u32,
     /// SPI memory on PA4..PA7.
-    pub spi_mem: &'static str,
+    pub spi_mem: Option<&'static str>,
     pub repo: &'static str,
 }
 
@@ -167,7 +167,6 @@ pub static BLUE_PILL: Profile = Profile {
         ("USB-UART №1", "A9 → RX, A10 ← TX, GND", "протокол команд, 38400"),
         ("USB-UART №2", "B10 → RX, GND", "текстовый лог, 115200"),
         ("ST-Link V2", "SWD: DIO, CLK, GND, 3.3", "прошивка и отладка"),
-        ("FRAM 32 КБ (SPI)", "A4 CS, A5 SCK, A6 MISO, A7 MOSI", "энергонезависимая память"),
         ("Светодиод платы", "C13 (0 = горит)", "индикация, команда 0x70"),
         ("Контрольная точка", "C15", "меняется на каждый кадр"),
     ],
@@ -177,7 +176,7 @@ pub static BLUE_PILL: Profile = Profile {
     ahb: &["FLASH", "SRAM", "DMA1", "RCC", "CRC"],
     apb2: &["GPIO", "AFIO", "EXTI", "ADC", "TIM1", "SPI1", "USART1"],
     apb1: &["TIM234", "USART23", "SPI2", "I2C", "USB", "CAN", "WDG", "RTC"],
-    used_blocks: &["CORE", "FLASH", "SRAM", "RCC", "GPIO", "AFIO", "TIM1", "SPI1", "USART1", "USART23"],
+    used_blocks: &["CORE", "FLASH", "SRAM", "RCC", "GPIO", "AFIO", "TIM1", "USART1", "USART23"],
     block_svd: mcu::f103_block_svd,
     memory: mcu::F103_MEMORY,
     clocks: mcu::F103_CLOCKS,
@@ -195,7 +194,7 @@ pub static BLUE_PILL: Profile = Profile {
     ],
     // 0.6.0: lean FreeRTOS, only defaultTask (CubeMX) takes its stack from the heap
     heap_total: 2 * 1024,
-    spi_mem: "FRAM 32 КБ",
+    spi_mem: None,
     repo: "github.com/mkurein/Pill-Studio",
 };
 
@@ -261,7 +260,7 @@ pub static BLACK_PILL: Profile = Profile {
         ("Uart1Task", "AboveNormal", 2048, "приём кадров UART1, команды"),
     ],
     heap_total: 10 * 1024,
-    spi_mem: "W25Q64 8 МБ",
+    spi_mem: Some("W25Q64 8 МБ"),
     repo: "github.com/mkurein/Pill-Studio",
 };
 

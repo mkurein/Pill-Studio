@@ -43,8 +43,9 @@ pub struct Diag {
     pub uart_err: u32,
     pub queue_full: u32,
     pub last_cmd: u32,
-    pub fram_ok: u32,
-    pub fram_fail: u32,
+    // Shared g_diag words 22/23; reserved (zero) on F103.
+    pub spi_ok: u32,
+    pub spi_fail: u32,
     pub fault_line: u32,
     pub rst_soft: u32,
     pub rst_pin: u32,
@@ -179,8 +180,8 @@ pub fn boot(reset_cause: u32) {
     dset!(uart_err, 0);
     dset!(queue_full, 0);
     dset!(last_cmd, 0);
-    dset!(fram_ok, 0);
-    dset!(fram_fail, 0);
+    dset!(spi_ok, 0);
+    dset!(spi_fail, 0);
     dset!(queue_peak, 0);
     dset!(ctx_switches, 0);
     dset!(irq_systick, 0);

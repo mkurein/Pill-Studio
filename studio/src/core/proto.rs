@@ -9,7 +9,7 @@ pub const ID_BU: u8 = 0x01;
 pub const UART_BUF_SIZE: usize = 100;
 
 pub const CMD_PING: u8 = 0x01;
-pub const CMD_FRAM: u8 = 0x02;
+pub const CMD_NOR: u8 = 0x02;
 pub const CMD_STATUS: u8 = 0x03;
 pub const CMD_TASKS: u8 = 0x04;
 pub const CMD_STATS: u8 = 0x05;
@@ -92,9 +92,9 @@ pub fn describe_request(body: &[u8]) -> String {
         (Some(CMD_FAULT), Some(3)) => "FAULT 3 — HardFault".into(),
         (Some(CMD_FAULT), Some(4)) => "FAULT 4 — имитация просадки (PVD)".into(),
         (Some(CMD_FAULT), _) => "FAULT (аргумент?)".into(),
-        (Some(CMD_FRAM), Some(0) | None) => "FRAM: запись/чтение \"KUREIN\"".into(),
-        (Some(CMD_FRAM), Some(1)) => "FRAM: проверка присутствия (WEL)".into(),
-        (Some(CMD_FRAM), Some(2)) => "FRAM: тест 64 байт".into(),
+        (Some(CMD_NOR), Some(0) | None) => "SPI NOR: запись/чтение \"KUREIN\"".into(),
+        (Some(CMD_NOR), Some(1)) => "SPI NOR: проверка присутствия (WEL)".into(),
+        (Some(CMD_NOR), Some(2)) => "SPI NOR: тест 64 байт".into(),
         (Some(c), _) => format!("команда 0x{:02X}", c),
     }
 }
@@ -278,8 +278,8 @@ pub struct Status {
     pub rx_crc_err: u32,
     pub uart_err: u32,
     pub queue_full: u32,
-    pub fram_ok: u32,
-    pub fram_fail: u32,
+    pub spi_ok: u32,
+    pub spi_fail: u32,
     pub led_odr: u8,
     pub led_manual: u8,
 }
@@ -307,8 +307,8 @@ impl Status {
             rx_crc_err: u32_at(34),
             uart_err: u32_at(38),
             queue_full: u32_at(42),
-            fram_ok: u32_at(46),
-            fram_fail: u32_at(50),
+            spi_ok: u32_at(46),
+            spi_fail: u32_at(50),
             led_odr: p[54],
             led_manual: p[55],
         })
@@ -322,7 +322,7 @@ impl Status {
         for x in [self.stack_free_default, self.stack_free_led, self.stack_free_uart] {
             v.extend_from_slice(&x.to_le_bytes());
         }
-        for x in [self.rx_frames, self.rx_crc_err, self.uart_err, self.queue_full, self.fram_ok, self.fram_fail] {
+        for x in [self.rx_frames, self.rx_crc_err, self.uart_err, self.queue_full, self.spi_ok, self.spi_fail] {
             v.extend_from_slice(&x.to_le_bytes());
         }
         v.push(self.led_odr);
@@ -368,7 +368,7 @@ pub enum LogKind {
     Fault,
     PrevFault,
     Test,
-    Fram,
+    SpiMemory,
     Other,
 }
 
@@ -386,8 +386,8 @@ pub fn classify_log(line: &str) -> LogKind {
         LogKind::PrevFault
     } else if l.starts_with("TEST ") {
         LogKind::Test
-    } else if l.starts_with("FRAM ") {
-        LogKind::Fram
+    } else if l.starts_with("NOR ") || l.starts_with("FRAM ") {
+        LogKind::SpiMemory
     } else {
         LogKind::Other
     }

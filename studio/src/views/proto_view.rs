@@ -64,14 +64,14 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     h1(
         ui,
         &p,
-        "UART-протокол (USART1, 38400 8N1)",
+        "Команды UART1 (USART1, 38400 8N1)",
         "Кадр: CMD · аргументы · CRC16/MODBUS (LSB первым). Ответ: 01 · статус · данные · CRC. Конец кадра — пауза 20 мс.",
     );
     if !sh.uart_ok() {
         ui.horizontal(|ui| {
             ui.label(RichText::new("UART1 не подключён.").color(p.warn));
-            if ui.button("Подключить на Обзоре").clicked() {
-                sh.act(Act::Go(crate::app::View::Overview));
+            if ui.button("Подключить на primGPT").clicked() {
+                sh.act(Act::Go(crate::app::View::PrimGpt));
             }
             if ui.button("Виртуальная плата").clicked() {
                 sh.job(Job::ProtoSim);

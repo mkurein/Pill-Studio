@@ -40,8 +40,8 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     } else {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Лог не подключён.").color(p.warn));
-            if ui.button("Подключить на Обзоре").clicked() {
-                sh.act(Act::Go(crate::app::View::Overview));
+            if ui.button("Подключить на primGPT").clicked() {
+                sh.act(Act::Go(crate::app::View::PrimGpt));
             }
             if ui.button("Виртуальная плата").clicked() {
                 sh.job(Job::LogSim);

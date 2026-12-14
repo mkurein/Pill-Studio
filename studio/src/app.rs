@@ -45,7 +45,8 @@ pub const NAV: &[(View, &str, &str, &str)] = &[
     (View::PrimGpt, "◇", "primGPT", "UART, STATUS, симулятор и автотест"),
     (View::Rtos, "⟳", "Исполнение", "FreeRTOS: задачи, стеки, куча · суперцикл: задания и время прохода"),
     (View::Scope, "∿", "Осциллограф", "счётчики и запасы во времени, событие-триггер, запись и CSV"),
-    (View::Log, "☰", "Лог", "текстовый лог прошивки"),
+    (View::Proto, "⇄", "Команды", "UART1: команды и ответы платы, кадры, CRC, тест надёжности"),
+    (View::Log, "☰", "Лог", "текстовый лог прошивки, только чтение"),
     (View::Debug, "⚙", "SWD-отладка", "ядро, исходники, переменные и точки останова"),
 ];
 
@@ -57,7 +58,6 @@ pub const NAV_ENG: &[(View, &str, &str, &str)] = &[
     (View::Memory, "▤", "Память и векторы", "где лежит код и данные, таблица прерываний"),
     (View::Boot, "▶", "Старт и сброс", "путь от сброса до задач, причины сброса, питание"),
     (View::Regs, "≣", "Регистры", "все регистры из SVD, живое чтение по SWD"),
-    (View::Proto, "⇄", "UART-протокол", "команды, кадры, CRC, реакция платы"),
     (View::Learn, "✎", "Справочник", "как устроен контроллер и этот проект"),
     (View::Settings, "⚒", "Настройки", "порты, OpenOCD, пути"),
 ];
@@ -393,12 +393,12 @@ impl App {
                     if sh.primgpt() {
                         let uart = sh.st.proto.as_deref();
                         if chip(ui, &p, "UART1", uart.unwrap_or("нет"), uart.is_some()).clicked() {
-                            sh.act(Act::Go(View::PrimGpt));
+                            sh.act(Act::Go(if uart.is_some() { View::Proto } else { View::PrimGpt }));
                         }
                         let log = sh.st.log.as_deref();
                         let log_name = boards::cur().log_uart.replace("USART", "UART");
                         if chip(ui, &p, &log_name, log.unwrap_or("нет"), log.is_some()).clicked() {
-                            sh.act(Act::Go(View::Log));
+                            sh.act(Act::Go(if log.is_some() { View::Log } else { View::PrimGpt }));
                         }
                     }
                     let swd = sh.st.swd.as_ref().map(|s| format!("{} · {}", s, sh.st.swd_state));
@@ -455,6 +455,7 @@ impl App {
                     let title = match v {
                         View::Board => format!("{} {}", title, b.board),
                         View::Log => format!("{} {}", title, b.log_uart.replace("USART", "UART")),
+                        View::Proto => format!("{} UART1", title),
                         View::Rtos => match sh.st.fw_kind() {
                             Some(k) if sh.primgpt() => format!("{} · {}", title, k.short()),
                             _ => title.to_string(),

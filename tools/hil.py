@@ -10,6 +10,7 @@ and run a full self-check with a machine-readable verdict.
   .venv/bin/python tools/hil.py probe            # what is connected?
   .venv/bin/python tools/hil.py test             # build + flash + full test suite
   .venv/bin/python tools/hil.py test --no-flash  # test what is already on the chip
+  HIL_VARIANT=superloop .venv/bin/python tools/hil.py test   # the build without FreeRTOS
   .venv/bin/python tools/hil.py ping | status | led on|off|auto | fram 0|1|2
   .venv/bin/python tools/hil.py log 5            # text log (USART3 / USART6) for 5 s
   .venv/bin/python tools/hil.py diag | regs | gpio | read <symbol|0xaddr> [words]
@@ -55,7 +56,12 @@ def pick_board():
 
 BOARD_ID = pick_board()
 BOARD = BOARDS[BOARD_ID]
-ELF = os.path.join(ROOT, "build", BOARD["elf"])
+# Firmware variant: "rtos" (FreeRTOS, default) or "superloop" (make VARIANT=superloop,
+# build/superloop/). Set HIL_VARIANT; the test also learns it from the PING reply.
+VARIANT = os.environ.get("HIL_VARIANT", "rtos").lower()
+if VARIANT not in ("rtos", "superloop"):
+    raise SystemExit("HIL_VARIANT must be rtos or superloop")
+ELF = os.path.join(ROOT, "build", *(["superloop"] if VARIANT == "superloop" else []), BOARD["elf"])
 CFG_FILE = os.path.join(ROOT, "tools", "hil.json")
 
 PROTO_BAUD = 38400
@@ -86,7 +92,10 @@ DIAG_FIELDS = ["magic", "boot_count", "reset_cause", "heartbeat",
                "fram_ok", "fram_fail",
                "fault_line", "rst_soft", "rst_pin", "rst_power", "rst_wdg", "queue_peak",
                "wdg_missing", "pvd_count", "pvd_ms",
-               "msp_free", "msp_size", "ctx_switches", "irq_systick", "irq_tick", "irq_usart1"]
+               "msp_free", "msp_size", "ctx_switches", "irq_systick", "irq_tick", "irq_usart1",
+               # appended in 0.6.0 (older firmware: the ELF symbol is shorter, they are absent)
+               "fw_kind", "loop_count", "loop_last_us", "loop_max_us",
+               "job_max_uart_us", "job_max_led_us", "job_max_sys_us"]
 DIAG_ERR = {0: "NONE", 1: "Error_Handler", 2: "HardFault", 3: "MemManage", 4: "BusFault",
             5: "UsageFault", 6: "StackOverflow", 7: "MallocFailed", 8: "Assert"}
 
@@ -201,6 +210,7 @@ def read_diag(cfg):
     d["valid"] = d["magic"] == 0xD1A60005
     d["fault_recorded"] = d["fault_magic"] == 0xFA017ED
     d["error_name"] = DIAG_ERR.get(d["error_code"], "?")
+    d["fw_kind_name"] = {0: "FreeRTOS", 1: "superloop"}.get(d.get("fw_kind", 0), "?")
     return d
 
 
@@ -312,7 +322,7 @@ def read_log(port, seconds):
 
 # --- build / flash ------------------------------------------------------------
 def build():
-    p = subprocess.run(["make", "-j8"], cwd=ROOT, capture_output=True, text=True)
+    p = subprocess.run(["make", "-j8", f"VARIANT={VARIANT}"], cwd=ROOT, capture_output=True, text=True)
     out = p.stdout + p.stderr
     diags = [l for l in out.splitlines() if re.search(r"(error|warning):", l)]
     mem = [l.strip() for l in out.splitlines() if re.match(r"\s+(RAM|FLASH):", l)]
@@ -396,6 +406,10 @@ def run_tests(cfg, args):
         r = p.cmd(CMD_PING)
         ver = r["payload"].decode(errors="replace")
         rep.add("uart1: PING", r["ok_crc"] and r["status"] == 0, ver or r["raw"] or "no reply")
+        if r["ok_crc"]:
+            on_chip = "superloop" if ver.endswith(" superloop") else "rtos"
+            rep.add(f"uart1: firmware variant is {VARIANT}", on_chip == VARIANT,
+                    on_chip if on_chip != VARIANT else None)
         if not r["raw"]:
             rep.add("uart1: link", False, f"no reply on {cfg['proto_port']} @ {PROTO_BAUD} "
                     "(check TX/RX crossed, GND, port is USART1 PA9/PA10)")
@@ -460,29 +474,35 @@ def run_tests(cfg, args):
         r = p.cmd(CMD_STATUS)
         st = decode_status(r["payload"])
         rep.add("uart1: STATUS decode", st is not None, st)
+        sl = VARIANT == "superloop"
         if st:
-            rep.add("status: heap_min > 512 B", st["heap_min"] > 512, st["heap_min"])
-            low = {k: st[k] for k in ("stack_free_default", "stack_free_led", "stack_free_uart") if st[k] < 128}
-            rep.add("status: every task stack free >= 128 B", not low, low or None)
+            if sl:
+                rep.add("status: superloop has no RTOS heap (0)", st["heap_free"] == 0, st["heap_free"])
+                rep.add("status: main stack free >= 128 B", st["stack_free_default"] >= 128, st["stack_free_default"])
+            else:
+                rep.add("status: heap_min > 512 B", st["heap_min"] > 512, st["heap_min"])
+                low = {k: st[k] for k in ("stack_free_default", "stack_free_led", "stack_free_uart") if st[k] < 128}
+                rep.add("status: every task stack free >= 128 B", not low, low or None)
             rep.add("status: no UART errors / drops", st["uart_err"] == 0 and st["queue_full"] == 0,
                     {"uart_err": st["uart_err"], "queue_full": st["queue_full"]})
             hb0 = st["heartbeat"]
             time.sleep(2.2)
             st2 = decode_status(p.cmd(CMD_STATUS)["payload"])
-            rep.add("status: heartbeat advances (RTOS alive)", st2 and st2["heartbeat"] >= hb0 + 2,
+            rep.add("status: heartbeat advances (firmware alive)", st2 and st2["heartbeat"] >= hb0 + 2,
                     f"{hb0} -> {st2 and st2['heartbeat']}")
 
         tk = decode_tasks(p.cmd(CMD_TASKS)["payload"])
         rep.add("uart1: TASKS decode", tk is not None, tk and [t["name"] for t in tk["tasks"]])
         if tk:
             names = [t["name"] for t in tk["tasks"]]
-            rep.add("tasks: IDLE and Uart1Tas present", "IDLE" in names and "Uart1Tas" in names, names)
+            idle_name, uart_name = ("loop", "uart") if sl else ("IDLE", "Uart1Tas")
+            rep.add(f"tasks: {idle_name} and {uart_name} present", idle_name in names and uart_name in names, names)
             time.sleep(1.0)
             tk2 = decode_tasks(p.cmd(CMD_TASKS)["payload"])
             dt = tk2 and (tk2["run_us"] - tk["run_us"]) & 0xFFFFFFFF
             rep.add("tasks: run-time counter advances ~1 s", tk2 and 800_000 < dt < 1_500_000, dt)
-            idle = {t["name"]: t["run_us"] for t in tk["tasks"]}.get("IDLE", 0)
-            idle2 = tk2 and {t["name"]: t["run_us"] for t in tk2["tasks"]}.get("IDLE", 0)
+            idle = {t["name"]: t["run_us"] for t in tk["tasks"]}.get(idle_name, 0)
+            idle2 = tk2 and {t["name"]: t["run_us"] for t in tk2["tasks"]}.get(idle_name, 0)
             share = tk2 and dt and ((idle2 - idle) & 0xFFFFFFFF) / dt
             rep.add("tasks: CPU mostly idle (> 80 %)", tk2 and share > 0.8, tk2 and f"{share:.1%}")
 
@@ -496,12 +516,21 @@ def run_tests(cfg, args):
             s2 = decode_stats(p.cmd(CMD_STATS)["payload"])
             dt = time.time() - t0
             rate = lambda k: s2 and ((s2[k] - s1[k]) & 0xFFFFFFFF) / dt
-            rep.add("stats: SysTick and TIM1 tick ~1000/s", bool(s2) and 900 < rate("irq_systick") < 1100
-                    and 900 < rate("irq_tick") < 1100,
-                    s2 and {k: round(rate(k)) for k in ("irq_systick", "irq_tick")})
-            rep.add("stats: USART1 irq and task switches counted", bool(s2) and rate("irq_usart1") >= 2
-                    and rate("ctx_switches") > 1,
-                    s2 and {k: round(rate(k)) for k in ("irq_usart1", "ctx_switches")})
+            if sl:
+                # no SysTick without FreeRTOS; ctx_switches carries loop passes
+                rep.add("stats: TIM1 tick ~1000/s, SysTick unused", bool(s2) and 900 < rate("irq_tick") < 1100
+                        and rate("irq_systick") == 0,
+                        s2 and {k: round(rate(k)) for k in ("irq_systick", "irq_tick")})
+                rep.add("stats: USART1 irq counted, loop > 1000 passes/s", bool(s2) and rate("irq_usart1") >= 2
+                        and rate("ctx_switches") > 1000,
+                        s2 and {"irq_usart1": round(rate("irq_usart1")), "loop_passes": round(rate("ctx_switches"))})
+            else:
+                rep.add("stats: SysTick and TIM1 tick ~1000/s", bool(s2) and 900 < rate("irq_systick") < 1100
+                        and 900 < rate("irq_tick") < 1100,
+                        s2 and {k: round(rate(k)) for k in ("irq_systick", "irq_tick")})
+                rep.add("stats: USART1 irq and task switches counted", bool(s2) and rate("irq_usart1") >= 2
+                        and rate("ctx_switches") > 1,
+                        s2 and {k: round(rate(k)) for k in ("irq_usart1", "ctx_switches")})
 
         # reset via command: reboot must be visible as boot_count+1
         if st:
@@ -546,7 +575,7 @@ def run_tests(cfg, args):
                     try:
                         d = read_diag(cfg)
                         rep.add("assert: file and line recorded", d["fault_recorded"] and d["error_code"] == 8
-                                and d["fault_task"] == "main.c" and d["fault_line"] > 0,
+                                and d["fault_task"] in ("app.c", "main.c") and d["fault_line"] > 0,
                                 f"{d['error_name']} {d['fault_task']}:{d['fault_line']}")
                     except SwdError as e:
                         rep.add("assert: diag read", False, str(e))
@@ -558,6 +587,13 @@ def run_tests(cfg, args):
         try:
             d = read_diag(cfg)
             rep.add("swd: g_diag valid", d["valid"], hex(d["magic"]))
+            if "fw_kind" in d:
+                rep.add("swd: g_diag.fw_kind matches the variant", d["fw_kind"] == (1 if VARIANT == "superloop" else 0),
+                        d["fw_kind_name"])
+                if VARIANT == "superloop":
+                    rep.add("swd: superloop pass < 50 ms", 0 < d["loop_max_us"] < 50_000,
+                            {k: d[k] for k in ("loop_count", "loop_max_us", "job_max_uart_us",
+                                                "job_max_led_us", "job_max_sys_us")})
             rep.add("swd: soft reset counted", d["rst_soft"] >= 1,
                     {k: d[k] for k in ("rst_soft", "rst_pin", "rst_power", "rst_wdg", "queue_peak")})
             rep.add("swd: no fault recorded", not d["fault_recorded"],

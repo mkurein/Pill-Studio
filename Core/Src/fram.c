@@ -1,7 +1,6 @@
 #include "fram.h"
 #include <string.h>
-#include "FreeRTOS.h"
-#include "task.h"
+#include "osal.h"
 
 extern SPI_HandleTypeDef hspi1;
 
@@ -109,7 +108,7 @@ static void nor_wait(fram_t *fram, uint32_t timeout_ms)
 {
     uint32_t t0 = HAL_GetTick();
     while ((fram_read_status(fram) & 0x01) && HAL_GetTick() - t0 < timeout_ms) {
-        if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) vTaskDelay(1);
+        os_yield_wait();                /* other tasks run; the superloop just polls */
     }
 }
 

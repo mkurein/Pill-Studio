@@ -3,6 +3,7 @@
 
 /*
  * Runtime diagnostics for automated (hardware-in-the-loop) testing.
+ * Same layout in the FreeRTOS and the superloop build (fw_kind tells them apart).
  *
  * g_diag lives in .noinit RAM: it is NOT cleared by a soft reset, so the
  * fault record of a crash is still readable after the MCU restarts.
@@ -80,10 +81,17 @@ typedef struct {
     uint32_t irq_systick;    /* FreeRTOS ticks (SysTick)                     */
     uint32_t irq_tick;       /* HAL tick timer (TIM1 update)                 */
     uint32_t irq_usart1;     /* USART1 interrupts (bytes and errors)         */
+
+    /* How the firmware runs (appended in 0.6.0; older tools ignore it) */
+    uint32_t fw_kind;        /* 0 FreeRTOS, 1 superloop (FW_KIND_* in osal.h) */
+    uint32_t loop_count;     /* superloop passes since boot                  */
+    uint32_t loop_last_us;   /* duration of the last pass                    */
+    uint32_t loop_max_us;    /* longest pass since boot                      */
+    uint32_t job_max_us[3];  /* longest run of a job: UART, LED, system      */
 } diag_t;
 
 /* Tasks watched by the watchdog supervisor */
-#define DIAG_WDG_DEFAULT  1u
+#define DIAG_WDG_DEFAULT  1u   /* defaultTask / system job of the superloop */
 #define DIAG_WDG_LED      2u
 #define DIAG_WDG_UART     4u
 #define DIAG_WDG_ALL      7u

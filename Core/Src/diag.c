@@ -1,4 +1,5 @@
 #include "diag.h"
+#include "osal.h"
 #include "stm32f1xx.h"
 #include <string.h>
 
@@ -78,6 +79,9 @@ void diag_boot(uint32_t reset_cause)
     g_diag.fram_ok = g_diag.fram_fail = 0;
     g_diag.queue_peak = 0;
     g_diag.ctx_switches = g_diag.irq_systick = g_diag.irq_tick = g_diag.irq_usart1 = 0;
+    g_diag.fw_kind = FW_KIND;
+    g_diag.loop_count = g_diag.loop_last_us = g_diag.loop_max_us = 0;
+    for (int i = 0; i < 3; i++) g_diag.job_max_us[i] = 0;
     g_diag.msp_size = (uint32_t)(uintptr_t)_Min_Stack_Size;
     g_diag.msp_free = diag_msp_free();
 }
@@ -124,7 +128,7 @@ void diag_assert(const char *file, int line)
     diag_fault(DIAG_ERR_ASSERT, NULL, base);
 }
 
-/* Run-time counter for FreeRTOS task statistics: the HAL tick (TIM1, 1 kHz)
+/* Run-time counter for task / job statistics (FreeRTOS and superloop): the HAL tick (TIM1, 1 kHz)
  * plus the timer's own 1 MHz count. Wraps after ~71 min; readers use deltas. */
 uint32_t diag_runtime_us(void)
 {
@@ -139,7 +143,8 @@ uint32_t diag_runtime_us(void)
 
 /* ---- watchdog -----------------------------------------------------------
  * IWDG runs from the LSI, so it also catches a stopped main clock. Tasks
- * check in with diag_wdg_alive(); the supervisor (defaultTask, 1 Hz) feeds
+ * (or superloop jobs) check in with diag_wdg_alive(); the supervisor
+ * (defaultTask or the system job, 1 Hz) feeds
  * the watchdog only when all of them did. A fault handler spins with IRQs
  * off, so it is not fed either: the board restarts and prints PREV_FAULT. */
 static volatile uint32_t wdg_alive;

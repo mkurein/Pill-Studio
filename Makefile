@@ -1,12 +1,25 @@
 # Command-line build for macOS/Linux (arm-none-eabi-gcc from PATH).
 # STM32CubeIDE keeps using its own Debug/ makefiles; this one writes to build/.
 #
-#   make            - build build/primGPT.elf/.hex/.bin
-#   make flash      - program via ST-Link (OpenOCD) and reset
+#   make                    - FreeRTOS build:  build/primGPT.elf/.hex/.bin
+#   make VARIANT=superloop  - superloop build: build/superloop/primGPT.elf (no FreeRTOS)
+#   make both               - both of the above
+#   make flash              - program via ST-Link (OpenOCD) and reset (FreeRTOS build)
 #   make clean
 
 TARGET   := primGPT
+VARIANT  ?= rtos
+ifeq ($(VARIANT),superloop)
+BUILD    := build/superloop
+RTOS     := 0
+VTAG     := superloop
+else ifeq ($(VARIANT),rtos)
 BUILD    := build
+RTOS     := 1
+VTAG     := freertos
+else
+$(error VARIANT must be rtos or superloop)
+endif
 PREFIX   ?= arm-none-eabi-
 CC       := $(PREFIX)gcc
 OBJCOPY  := $(PREFIX)objcopy
@@ -16,7 +29,11 @@ FW_VERSION ?= $(shell git describe --always --dirty 2>/dev/null || echo unknown)
 
 C_SOURCES := \
   $(wildcard Core/Src/*.c) \
-  $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/*.c) \
+  $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/*.c)
+
+# The superloop build includes the FreeRTOS headers (CubeMX main.c names the
+# API) but links no kernel: fw_superloop.c stubs the three calls main.c makes.
+RTOS_SOURCES := \
   Middlewares/Third_Party/FreeRTOS/Source/croutine.c \
   Middlewares/Third_Party/FreeRTOS/Source/event_groups.c \
   Middlewares/Third_Party/FreeRTOS/Source/list.c \
@@ -27,6 +44,10 @@ C_SOURCES := \
   Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2/cmsis_os2.c \
   Middlewares/Third_Party/FreeRTOS/Source/portable/MemMang/heap_4.c \
   Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM3/port.c
+
+ifeq ($(RTOS),1)
+C_SOURCES += $(RTOS_SOURCES)
+endif
 
 ASM_SOURCES := Core/Startup/startup_stm32f103c8tx.s
 
@@ -41,7 +62,8 @@ INCLUDES := \
   -IMiddlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM3
 
 MCU     := -mcpu=cortex-m3 -mthumb
-DEFS    := -DUSE_HAL_DRIVER -DSTM32F103xB -DDEBUG -DFW_VERSION=\"$(FW_VERSION)\"
+DEFS    := -DUSE_HAL_DRIVER -DSTM32F103xB -DDEBUG -DFW_VERSION=\"$(FW_VERSION)\" \
+           -DPRIM_USE_RTOS=$(RTOS)
 CFLAGS  := $(MCU) $(DEFS) $(INCLUDES) -std=gnu11 -g3 -Og -Wall \
            -ffunction-sections -fdata-sections -MMD -MP
 ASFLAGS := $(MCU) -x assembler-with-cpp -g3
@@ -74,6 +96,10 @@ $(BUILD)/%.bin: $(BUILD)/%.elf
 # version.o must pick up a new git hash / build time on every build
 $(BUILD)/Core/Src/version.o: FORCE
 FORCE:
+
+both:
+	$(MAKE) VARIANT=rtos all
+	$(MAKE) VARIANT=superloop all
 
 flash: all
 	.venv/bin/python tools/hil.py flash --no-build

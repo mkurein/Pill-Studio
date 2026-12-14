@@ -17,7 +17,13 @@ use std::time::{Duration, Instant};
 /// makes every adapter run at the rate asked for.
 /// Returns the port and, on macOS, its tty fd (-1 elsewhere).
 fn open_port(name: &str, baud: u32, timeout: Duration) -> Result<(Box<dyn serialport::SerialPort>, i32), String> {
-    let busy = |e: serialport::Error| format!("{}: {} (порт занят другой программой?)", name, e);
+    let busy = |e: serialport::Error| {
+        if matches!(e.kind(), serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(std::io::ErrorKind::NotFound)) {
+            format!("{}: порта нет — адаптер не подключён к USB или у него другое имя (нажмите ⟳)", name)
+        } else {
+            format!("{}: {} (порт занят другой программой?)", name, e)
+        }
+    };
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::io::AsRawFd;

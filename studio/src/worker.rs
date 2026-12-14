@@ -81,8 +81,8 @@ pub enum Job {
     Flash(Config),
     HilTest(Config),
     SimFram(bool),
-    /// The virtual board answers like the superloop build (true) or FreeRTOS.
-    SimSuperloop(bool),
+    /// The virtual board answers like this build (FreeRTOS, superloop, Embassy).
+    SimKind(crate::core::FwKind),
     /// Drop every virtual-board link. Real UART and OpenOCD stay open.
     SimStop,
     /// Another board was selected (`boards::cur()` is already switched): close
@@ -153,8 +153,8 @@ pub struct State {
     pub elf_mtime: Option<u64>,
     pub ocd_console: Vec<String>,
     pub sim_fram: bool,
-    /// The virtual board plays the superloop build.
-    pub sim_superloop: bool,
+    /// The build the virtual board plays.
+    pub sim_kind: crate::core::FwKind,
     /// Results of the reliability test, in the order run.
     pub robust: Vec<RobustRow>,
     /// Cases still queued (progress while the test runs).
@@ -233,7 +233,7 @@ impl State {
             || self.swd.as_deref() == Some("виртуальная плата")
     }
 
-    /// FreeRTOS or superloop, from what the board told last: PING over UART1,
+    /// FreeRTOS, superloop or Embassy, from what the board told last: PING over UART1,
     /// `g_diag.fw_kind` over SWD, or the job names in the TASKS reply.
     /// `None` until one of them was read.
     pub fn fw_kind(&self) -> Option<crate::core::FwKind> {
@@ -242,7 +242,7 @@ impl State {
             return Some(FwKind::from_ping(v));
         }
         if let Some(t) = &self.tasks {
-            return Some(if t.tasks.iter().any(|x| x.name == "loop") { FwKind::Superloop } else { FwKind::Rtos });
+            return Some(FwKind::from_task_names(t.tasks.iter().map(|x| x.name.as_str())));
         }
         self.diag.as_ref().filter(|d| d.valid()).map(|d| d.fw_kind)
     }
@@ -1437,7 +1437,7 @@ impl Eng {
             && matches!(job, Job::ProtoOpen(_) | Job::ProtoSim | Job::LogOpen(_) | Job::LogSim
                 | Job::SwdSim | Job::Send { .. } | Job::Poll(true) | Job::Stress(_)
                 | Job::Plan { .. } | Job::Robust(_) | Job::ReadDiag | Job::HilTest(_) | Job::SimFram(_)
-                | Job::SimSuperloop(_))
+                | Job::SimKind(_))
         {
             self.toast(Tone::Warn, "Действие доступно в профиле primGPT");
             return;
@@ -1727,16 +1727,17 @@ impl Eng {
                 if matches!(self.swd, Some(Swd::Sim)) {
                     let s = self.sim.status();
                     let (loop_count, loop_last_us, loop_max_us, job_max_us) = self.sim.loop_stats();
-                    let sl = self.sim.superloop;
+                    let kind = self.sim.kind();
+                    let sl = kind.bare();
                     self.st.diag = Some(Diag {
                         magic: crate::core::DIAG_MAGIC,
-                        fw_kind: if sl { crate::core::FwKind::Superloop } else { crate::core::FwKind::Rtos },
+                        fw_kind: kind,
                         loop_count: if sl { loop_count } else { 0 },
                         loop_last_us: if sl { loop_last_us } else { 0 },
                         loop_max_us: if sl { loop_max_us } else { 0 },
                         job_max_us: if sl { job_max_us } else { [0; 3] },
-                        msp_size: 1024,
-                        msp_free: if sl { 560 } else { 416 },
+                        msp_size: if kind == crate::core::FwKind::Embassy { 2048 } else { 1024 },
+                        msp_free: if kind == crate::core::FwKind::Embassy { 980 } else if sl { 560 } else { 416 },
                         boot_count: s.boot_count,
                         reset_cause: s.reset_cause,
                         heartbeat: s.heartbeat,
@@ -1910,9 +1911,9 @@ impl Eng {
                 self.sim.fram_present = on;
                 self.st.sim_fram = on;
             }
-            Job::SimSuperloop(on) => {
-                self.sim.set_superloop(on);
-                self.st.sim_superloop = on;
+            Job::SimKind(kind) => {
+                self.sim.set_kind(kind);
+                self.st.sim_kind = kind;
                 if self.st.proto.as_deref() == Some("виртуальная плата") {
                     self.st.fw = Some(self.sim.version().to_string());
                     self.st.tasks = None;

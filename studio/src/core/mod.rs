@@ -66,12 +66,14 @@ pub struct Diag {
     pub job_max_us: [u32; 3],
 }
 
-/// FreeRTOS tasks or a bare-metal superloop (make VARIANT=superloop).
+/// FreeRTOS tasks, a bare-metal superloop (make VARIANT=superloop) or Rust
+/// async tasks on Embassy (make VARIANT=embassy).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FwKind {
     #[default]
     Rtos,
     Superloop,
+    Embassy,
 }
 
 impl FwKind {
@@ -79,11 +81,58 @@ impl FwKind {
         match self {
             Self::Rtos => "FreeRTOS",
             Self::Superloop => "суперцикл",
+            Self::Embassy => "Rust · Embassy",
         }
     }
-    /// The superloop build ends its PING reply with " superloop".
+    /// The superloop build ends its PING reply with " superloop", the Embassy build with " embassy".
     pub fn from_ping(version: &str) -> FwKind {
-        if version.trim_end().ends_with(" superloop") { Self::Superloop } else { Self::Rtos }
+        let v = version.trim_end();
+        if v.ends_with(" superloop") {
+            Self::Superloop
+        } else if v.ends_with(" embassy") {
+            Self::Embassy
+        } else {
+            Self::Rtos
+        }
+    }
+    /// g_diag.fw_kind
+    pub fn from_word(w: u32) -> FwKind {
+        match w {
+            1 => Self::Superloop,
+            2 => Self::Embassy,
+            _ => Self::Rtos,
+        }
+    }
+    /// No RTOS heap, one stack (MSP) for everything, no SysTick.
+    pub fn bare(self) -> bool {
+        self != Self::Rtos
+    }
+    /// Short name for the sidebar.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Embassy => "Embassy",
+            k => k.label(),
+        }
+    }
+    /// Name of the "rest of the time" row in TASKS.
+    pub fn idle_name(self) -> &'static str {
+        match self {
+            Self::Rtos => "IDLE",
+            Self::Superloop => "loop",
+            Self::Embassy => "idle",
+        }
+    }
+    /// From the names in a TASKS reply.
+    pub fn from_task_names<'a>(mut names: impl Iterator<Item = &'a str>) -> FwKind {
+        let mut kind = Self::Rtos;
+        for n in names.by_ref() {
+            match n {
+                "loop" => return Self::Superloop,
+                "idle" => kind = Self::Embassy,
+                _ => {}
+            }
+        }
+        kind
     }
 }
 
@@ -137,7 +186,7 @@ impl Diag {
             pvd_ms: x(32),
             msp_free: x(33),
             msp_size: x(34),
-            fw_kind: if x(39) == 1 { FwKind::Superloop } else { FwKind::Rtos },
+            fw_kind: FwKind::from_word(x(39)),
             loop_count: x(40),
             loop_last_us: x(41),
             loop_max_us: x(42),
@@ -155,6 +204,8 @@ impl Diag {
     pub fn wdg_missing_ru(&self) -> String {
         let names = if self.fw_kind == FwKind::Superloop {
             [(1, "задание sys"), (2, "задание led"), (4, "задание uart")]
+        } else if self.fw_kind == FwKind::Embassy {
+            [(1, "задача sys (main)"), (2, "задача led"), (4, "задача uart")]
         } else {
             [(1, "defaultTask"), (2, "LedTask"), (4, "Uart1Task")]
         };
@@ -228,5 +279,11 @@ mod tests {
         assert_eq!(d.wdg_missing_ru(), "задание uart");
         assert_eq!(FwKind::from_ping("ec55db1 Dec 14 2026 10:00:00 superloop"), FwKind::Superloop);
         assert_eq!(FwKind::from_ping("ec55db1 Dec 14 2026 10:00:00"), FwKind::Rtos);
+        assert_eq!(FwKind::from_ping("v1.2.1 Dec 14 2026 10:05:27 embassy"), FwKind::Embassy);
+        assert_eq!(FwKind::from_word(2), FwKind::Embassy);
+        assert_eq!(FwKind::from_task_names(["uart", "led", "sys", "idle"].into_iter()), FwKind::Embassy);
+        assert_eq!(FwKind::from_task_names(["uart", "led", "sys", "loop"].into_iter()), FwKind::Superloop);
+        assert_eq!(FwKind::from_task_names(["Uart1Tas", "IDLE"].into_iter()), FwKind::Rtos);
+        assert!(FwKind::Embassy.bare() && !FwKind::Rtos.bare());
     }
 }

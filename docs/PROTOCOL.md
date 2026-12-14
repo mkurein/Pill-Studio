@@ -119,3 +119,10 @@ PING заканчивается на ` superloop`; в STATUS `heap_free`/`heap_m
 `stack_free_default` — свободно в главном стеке; в STATS `ctx_switches` — число
 проходов цикла, `irq_systick` = 0; TASKS возвращает задания `uart`, `led`, `sys`
 и `loop` (остаток цикла) с приоритетом 0.
+
+## Сборка Rust + Embassy (0.6.0)
+
+Формат кадров тот же. PING заканчивается на ` embassy`; куча 0, `stack_free_default` —
+свободно в MSP; TASKS — `uart`, `led`, `sys`, `log` и `idle`; в STATS `ctx_switches` —
+опросы задач, `irq_systick` и `irq_tick` = 0; FAULT 2 — `panic!`, файл `main.rs`.
+Подробно — [EMBASSY.md](EMBASSY.md).

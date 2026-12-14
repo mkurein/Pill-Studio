@@ -11,6 +11,7 @@ and run a full self-check with a machine-readable verdict.
   .venv/bin/python tools/hil.py test             # build + flash + full test suite
   .venv/bin/python tools/hil.py test --no-flash  # test what is already on the chip
   HIL_VARIANT=superloop .venv/bin/python tools/hil.py test   # the build without FreeRTOS
+  HIL_VARIANT=embassy .venv/bin/python tools/hil.py test     # the Rust/Embassy build (embassy/)
   .venv/bin/python tools/hil.py ping | status | led on|off|auto | fram 0|1|2
   .venv/bin/python tools/hil.py log 5            # text log (USART3 / USART6) for 5 s
   .venv/bin/python tools/hil.py diag | regs | gpio | read <symbol|0xaddr> [words]
@@ -56,12 +57,15 @@ def pick_board():
 
 BOARD_ID = pick_board()
 BOARD = BOARDS[BOARD_ID]
-# Firmware variant: "rtos" (FreeRTOS, default) or "superloop" (make VARIANT=superloop,
-# build/superloop/). Set HIL_VARIANT; the test also learns it from the PING reply.
+# Firmware variant: "rtos" (FreeRTOS, default), "superloop" (make VARIANT=superloop,
+# build/superloop/) or "embassy" (Rust, make VARIANT=embassy, build/embassy/).
+# Set HIL_VARIANT; the test also learns it from the PING reply.
+VARIANTS = ("rtos", "superloop", "embassy")
 VARIANT = os.environ.get("HIL_VARIANT", "rtos").lower()
-if VARIANT not in ("rtos", "superloop"):
-    raise SystemExit("HIL_VARIANT must be rtos or superloop")
-ELF = os.path.join(ROOT, "build", *(["superloop"] if VARIANT == "superloop" else []), BOARD["elf"])
+if VARIANT not in VARIANTS:
+    raise SystemExit("HIL_VARIANT must be rtos, superloop or embassy")
+FW_KIND = {"rtos": 0, "superloop": 1, "embassy": 2}
+ELF = os.path.join(ROOT, "build", *([VARIANT] if VARIANT != "rtos" else []), BOARD["elf"])
 CFG_FILE = os.path.join(ROOT, "tools", "hil.json")
 
 PROTO_BAUD = 38400
@@ -210,7 +214,7 @@ def read_diag(cfg):
     d["valid"] = d["magic"] == 0xD1A60005
     d["fault_recorded"] = d["fault_magic"] == 0xFA017ED
     d["error_name"] = DIAG_ERR.get(d["error_code"], "?")
-    d["fw_kind_name"] = {0: "FreeRTOS", 1: "superloop"}.get(d.get("fw_kind", 0), "?")
+    d["fw_kind_name"] = {0: "FreeRTOS", 1: "superloop", 2: "Embassy"}.get(d.get("fw_kind", 0), "?")
     return d
 
 
@@ -407,7 +411,7 @@ def run_tests(cfg, args):
         ver = r["payload"].decode(errors="replace")
         rep.add("uart1: PING", r["ok_crc"] and r["status"] == 0, ver or r["raw"] or "no reply")
         if r["ok_crc"]:
-            on_chip = "superloop" if ver.endswith(" superloop") else "rtos"
+            on_chip = next((v for v in ("superloop", "embassy") if ver.endswith(" " + v)), "rtos")
             rep.add(f"uart1: firmware variant is {VARIANT}", on_chip == VARIANT,
                     on_chip if on_chip != VARIANT else None)
         if not r["raw"]:
@@ -475,9 +479,10 @@ def run_tests(cfg, args):
         st = decode_status(r["payload"])
         rep.add("uart1: STATUS decode", st is not None, st)
         sl = VARIANT == "superloop"
+        emb = VARIANT == "embassy"
         if st:
-            if sl:
-                rep.add("status: superloop has no RTOS heap (0)", st["heap_free"] == 0, st["heap_free"])
+            if sl or emb:
+                rep.add(f"status: {VARIANT} has no RTOS heap (0)", st["heap_free"] == 0, st["heap_free"])
                 rep.add("status: main stack free >= 128 B", st["stack_free_default"] >= 128, st["stack_free_default"])
             else:
                 rep.add("status: heap_min > 512 B", st["heap_min"] > 512, st["heap_min"])
@@ -495,7 +500,7 @@ def run_tests(cfg, args):
         rep.add("uart1: TASKS decode", tk is not None, tk and [t["name"] for t in tk["tasks"]])
         if tk:
             names = [t["name"] for t in tk["tasks"]]
-            idle_name, uart_name = ("loop", "uart") if sl else ("IDLE", "Uart1Tas")
+            idle_name, uart_name = ("loop", "uart") if sl else ("idle", "uart") if emb else ("IDLE", "Uart1Tas")
             rep.add(f"tasks: {idle_name} and {uart_name} present", idle_name in names and uart_name in names, names)
             time.sleep(1.0)
             tk2 = decode_tasks(p.cmd(CMD_TASKS)["payload"])
@@ -516,7 +521,14 @@ def run_tests(cfg, args):
             s2 = decode_stats(p.cmd(CMD_STATS)["payload"])
             dt = time.time() - t0
             rate = lambda k: s2 and ((s2[k] - s1[k]) & 0xFFFFFFFF) / dt
-            if sl:
+            if emb:
+                # no SysTick, no HAL tick timer; ctx_switches carries task polls
+                rep.add("stats: no SysTick / HAL tick (Embassy time driver)", bool(s2) and rate("irq_systick") == 0
+                        and rate("irq_tick") == 0, s2 and {k: round(rate(k)) for k in ("irq_systick", "irq_tick")})
+                rep.add("stats: USART1 irq and task polls counted", bool(s2) and rate("irq_usart1") >= 2
+                        and rate("ctx_switches") > 1,
+                        s2 and {"irq_usart1": round(rate("irq_usart1")), "polls": round(rate("ctx_switches"))})
+            elif sl:
                 # no SysTick without FreeRTOS; ctx_switches carries loop passes
                 rep.add("stats: TIM1 tick ~1000/s, SysTick unused", bool(s2) and 900 < rate("irq_tick") < 1100
                         and rate("irq_systick") == 0,
@@ -575,7 +587,7 @@ def run_tests(cfg, args):
                     try:
                         d = read_diag(cfg)
                         rep.add("assert: file and line recorded", d["fault_recorded"] and d["error_code"] == 8
-                                and d["fault_task"] in ("app.c", "main.c") and d["fault_line"] > 0,
+                                and d["fault_task"] in ("app.c", "main.c", "main.rs") and d["fault_line"] > 0,
                                 f"{d['error_name']} {d['fault_task']}:{d['fault_line']}")
                     except SwdError as e:
                         rep.add("assert: diag read", False, str(e))
@@ -588,8 +600,12 @@ def run_tests(cfg, args):
             d = read_diag(cfg)
             rep.add("swd: g_diag valid", d["valid"], hex(d["magic"]))
             if "fw_kind" in d:
-                rep.add("swd: g_diag.fw_kind matches the variant", d["fw_kind"] == (1 if VARIANT == "superloop" else 0),
+                rep.add("swd: g_diag.fw_kind matches the variant", d["fw_kind"] == FW_KIND[VARIANT],
                         d["fw_kind_name"])
+                if VARIANT == "embassy":
+                    rep.add("swd: executor poll round < 50 ms", 0 < d["loop_max_us"] < 50_000,
+                            {"rounds": d["loop_count"], "max_us": d["loop_max_us"], "uart_us": d["job_max_uart_us"],
+                             "led_us": d["job_max_led_us"], "sys_us": d["job_max_sys_us"]})
                 if VARIANT == "superloop":
                     rep.add("swd: superloop pass < 50 ms", 0 < d["loop_max_us"] < 50_000,
                             {k: d[k] for k in ("loop_count", "loop_max_us", "job_max_uart_us",

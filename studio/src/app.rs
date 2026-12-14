@@ -187,9 +187,12 @@ impl App {
             worker.send(Job::LogSim);
             worker.send(Job::SwdSim);
             worker.send(Job::Poll(true));
-            // APP_SUPERLOOP=1: the virtual board plays the superloop build
+            // APP_SUPERLOOP=1 / APP_EMBASSY=1: the virtual board plays that build
             if std::env::var_os("APP_SUPERLOOP").is_some() {
-                worker.send(Job::SimSuperloop(true));
+                worker.send(Job::SimKind(crate::core::FwKind::Superloop));
+            }
+            if std::env::var_os("APP_EMBASSY").is_some() {
+                worker.send(Job::SimKind(crate::core::FwKind::Embassy));
             }
         }
         App {
@@ -453,7 +456,7 @@ impl App {
                         View::Board => format!("{} {}", title, b.board),
                         View::Log => format!("{} {}", title, b.log_uart.replace("USART", "UART")),
                         View::Rtos => match sh.st.fw_kind() {
-                            Some(k) if sh.primgpt() => format!("{} · {}", title, k.label()),
+                            Some(k) if sh.primgpt() => format!("{} · {}", title, k.short()),
                             _ => title.to_string(),
                         },
                         _ => title.to_string(),

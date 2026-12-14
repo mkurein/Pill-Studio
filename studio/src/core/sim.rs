@@ -32,10 +32,13 @@ pub struct SimBoard {
     act_pin: bool,
     /// Answer like the superloop build (make VARIANT=superloop) instead of FreeRTOS.
     pub superloop: bool,
+    /// Answer like the Rust/Embassy build (make VARIANT=embassy).
+    pub embassy: bool,
 }
 
 pub const SIM_VERSION: &str = "sim-1.0 (виртуальная плата)";
 pub const SIM_VERSION_SL: &str = "sim-1.0 (виртуальная плата) superloop";
+pub const SIM_VERSION_EMB: &str = "sim-1.0 (виртуальная плата) embassy";
 
 impl Default for SimBoard {
     fn default() -> Self {
@@ -68,6 +71,7 @@ impl SimBoard {
             pending_log: vec![],
             act_pin: false,
             superloop: false,
+            embassy: false,
         };
         s.boot();
         s
@@ -78,13 +82,35 @@ impl SimBoard {
     }
 
     pub fn version(&self) -> &'static str {
-        if self.superloop { SIM_VERSION_SL } else { SIM_VERSION }
+        if self.embassy {
+            SIM_VERSION_EMB
+        } else if self.superloop {
+            SIM_VERSION_SL
+        } else {
+            SIM_VERSION
+        }
     }
 
-    /// Switch between the FreeRTOS and the superloop build: a "reflash", so the board reboots.
-    pub fn set_superloop(&mut self, on: bool) {
-        if self.superloop != on {
-            self.superloop = on;
+    pub fn kind(&self) -> super::FwKind {
+        if self.embassy {
+            super::FwKind::Embassy
+        } else if self.superloop {
+            super::FwKind::Superloop
+        } else {
+            super::FwKind::Rtos
+        }
+    }
+
+    /// No heap, one stack: the superloop and the Embassy build.
+    fn bare(&self) -> bool {
+        self.superloop || self.embassy
+    }
+
+    /// Play another build: a "reflash", so the board reboots.
+    pub fn set_kind(&mut self, kind: super::FwKind) {
+        if self.kind() != kind {
+            self.superloop = kind == super::FwKind::Superloop;
+            self.embassy = kind == super::FwKind::Embassy;
             self.reset_cause = 1 << 28;
             self.boot();
         }
@@ -94,6 +120,11 @@ impl SimBoard {
     /// longest job (µs). A pass is ~6 µs; a reply to a frame makes the UART job long.
     pub fn loop_stats(&self) -> (u32, u32, u32, [u32; 3]) {
         let up = self.uptime_ms();
+        if self.embassy {
+            // poll rounds: a few per second; the reply to a frame is the longest poll
+            let uart = if self.rx_frames > 0 { 160 + self.rx_frames.min(60) } else { 12 };
+            return (up / 4 + self.rx_frames * 3, 20, uart.max(645) + 4, [uart, 8, 645]);
+        }
         let uart = if self.rx_frames > 0 { 2_600 + self.rx_frames.min(60) * 40 } else { 9 };
         let sys = if up >= 5_000 { 19_800 } else { 1_150 };
         (up.wrapping_mul(160), 6, uart.max(sys) + 30, [uart, 14, sys])
@@ -123,7 +154,10 @@ impl SimBoard {
             if nor && self.fram_present { "W25Q64" } else { "FRAM" },
             if nor && self.fram_present { "EF4017" } else { "000000" }
         ));
-        if self.superloop {
+        if self.embassy {
+            self.pending_log.push("Embassy executor running...".into());
+            self.pending_log.push("Uart1Task started".into());
+        } else if self.superloop {
             self.pending_log.push("Superloop running...".into());
         } else {
             self.pending_log.push("Default Task running...".into());
@@ -158,7 +192,13 @@ impl SimBoard {
                     st.rx_crc_err,
                     st.uart_err
                 ));
-                if self.superloop {
+                if self.embassy {
+                    let (n, last, max, j) = self.loop_stats();
+                    self.pending_log.push(format!(
+                        "EXEC polls={} rounds={} last_us={last} max_us={max} uart_us={} led_us={} sys_us={}",
+                        n / 40, n / 60, j[0], j[1], j[2]
+                    ));
+                } else if self.superloop {
                     let (n, last, max, j) = self.loop_stats();
                     self.pending_log.push(format!(
                         "LOOP n={n} last_us={last} max_us={max} uart_us={} led_us={} sys_us={}",
@@ -174,7 +214,7 @@ impl SimBoard {
         let t = self.t0.elapsed().as_secs_f64();
         let wobble = ((t * 0.7).sin() * 24.0) as i32;
         let heap_free = (heap_total() as i32 - 1_240 - wobble.abs()) as u32;
-        if self.superloop {
+        if self.bare() {
             // no RTOS heap; one main stack for the loop and the interrupts
             return Status {
                 uptime_ms: self.uptime_ms(),
@@ -183,7 +223,7 @@ impl SimBoard {
                 heartbeat: self.uptime_ms() / 1000,
                 heap_free: 0,
                 heap_min: 0,
-                stack_free_default: 560,
+                stack_free_default: if self.embassy { 980 } else { 560 },
                 stack_free_led: 0,
                 stack_free_uart: 0,
                 rx_frames: self.rx_frames,
@@ -309,12 +349,19 @@ impl SimBoard {
             CMD_STATS => {
                 let up = self.uptime_ms();
                 let s = Stats {
-                    msp_free: if self.superloop { 560 } else { 416 },
-                    msp_size: 1024,
-                    // superloop: loop passes; no SysTick without FreeRTOS
-                    ctx_switches: if self.superloop { self.loop_stats().0 } else { up / 70 + self.rx_frames * 2 },
-                    irq_systick: if self.superloop { 0 } else { up },
-                    irq_tick: up + 3,
+                    msp_free: if self.embassy { 980 } else if self.bare() { 560 } else { 416 },
+                    msp_size: if self.embassy { 2048 } else { 1024 },
+                    // superloop: loop passes, Embassy: task polls; no SysTick without FreeRTOS
+                    ctx_switches: if self.embassy {
+                        up / 250 + self.rx_frames * 3
+                    } else if self.superloop {
+                        self.loop_stats().0
+                    } else {
+                        up / 70 + self.rx_frames * 2
+                    },
+                    irq_systick: if self.bare() { 0 } else { up },
+                    // Embassy keeps time with TIM2 alarms, there is no 1 kHz HAL tick
+                    irq_tick: if self.embassy { 0 } else { up + 3 },
                     irq_usart1: self.rx_frames * 3 + self.rx_crc_err * 3 + self.uart_err,
                     pvd_count: 0,
                 };
@@ -325,6 +372,23 @@ impl SimBoard {
                 let up = self.uptime_ms().wrapping_mul(1000);
                 let uart = self.rx_frames.wrapping_mul(180);
                 let t = |name: &str, state, prio, free, run| TaskInfo { name: name.into(), state, prio, stack_free: free, run_us: run };
+                if self.embassy {
+                    // async tasks, as embassy/src/exec.rs reports them
+                    let secs = up / 1_000_000;
+                    let sys = secs.wrapping_mul(160) + secs / 5 * 480;
+                    let log = secs.wrapping_mul(30);
+                    let tasks = Tasks {
+                        run_us: up,
+                        tasks: vec![
+                            t("uart", 0, 0, 0, uart),
+                            t("led", 2, 0, 0, secs * 7),
+                            t("sys", 2, 0, 0, sys),
+                            t("log", 2, 0, 0, log),
+                            t("idle", 1, 0, 980, up.wrapping_sub(uart).wrapping_sub(sys).wrapping_sub(log).wrapping_sub(secs * 7)),
+                        ],
+                    };
+                    return Self::reply(ST_OK, &tasks.encode());
+                }
                 if self.superloop {
                     // jobs of the loop, as fw_superloop.c reports them
                     let secs = up / 1_000_000;

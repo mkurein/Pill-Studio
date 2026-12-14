@@ -121,7 +121,7 @@ fn fires(trigger: Trigger, prev: &Status, s: &Status, first: Option<Get>, level:
 
 pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     let p = sh.pal;
-    let sl = sh.st.fw_kind() == Some(FwKind::Superloop);
+    let sl = sh.st.fw_kind().is_some_and(FwKind::bare);
     h1(ui, &p, "Осциллограф", "поля STATUS во времени · общая ось времени, свой масштаб у каждого канала · частота = период опроса");
 
     // recording: append the samples that arrived since the last frame
@@ -256,7 +256,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         ui.label(RichText::new("Каналы:").color(p.fg2));
         for (i, c) in CHANNELS.iter().enumerate() {
             if sl && c.4 {
-                continue; // no tasks and no heap in the superloop build
+                continue; // no tasks and no heap in the superloop / Embassy build
             }
             ui.checkbox(&mut st.on[i], c.1);
         }

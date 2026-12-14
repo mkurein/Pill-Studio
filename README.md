@@ -2,7 +2,7 @@
 
 ![Версия 0.6.0](https://img.shields.io/badge/версия-0.6.0-4f46e5?style=flat-square)
 
-Прошивка **primGPT** (FreeRTOS или суперцикл) и отладочная студия **Pill Studio** для двух плат:
+Прошивка **primGPT** (FreeRTOS, суперцикл или Rust + Embassy) и отладочная студия **Pill Studio** для двух плат:
 
 | Плата | MCU | Где прошивка |
 |---|---|---|
@@ -23,6 +23,7 @@
 ```bash
 make -j8                                  # Blue Pill, FreeRTOS → build/primGPT.elf
 make -j8 VARIANT=superloop                # без FreeRTOS → build/superloop/primGPT.elf
+make VARIANT=embassy                      # Rust + Embassy → build/embassy/primGPT.elf (docs/EMBASSY.md)
 .venv/bin/python tools/hil.py test        # прошить и проверить на плате
 cd studio && cargo run --release          # Pill Studio
 ```
@@ -52,6 +53,7 @@ Cursor — [docs/guides/CURSOR_BEGIN.md](docs/guides/CURSOR_BEGIN.md),
 Core/            прошивка Blue Pill: app.c (команды), fw_rtos.c / fw_superloop.c, uart.c, fram.c, diag.c
 Drivers/         STM32F1 HAL + CMSIS
 Middlewares/     FreeRTOS 10.0.1 (сборка суперцикла его не линкует)
+embassy/         третья сборка на Rust + Embassy (одна для F103 и F411)
 tools/hil.py     автотест на железе, общий для обеих плат
 studio/          Pill Studio — Rust + egui, macOS и Windows (ADR-014, ADR-016)
 docs/            ядро документации (короткое) + guides/ notes/ lessons/

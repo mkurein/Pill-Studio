@@ -223,12 +223,35 @@ impl Config {
         std::fs::read_to_string(Path::new(&self.project_dir).join("Makefile")).is_ok_and(|m| m.contains("VARIANT=superloop"))
     }
 
-    /// The build command makes the superloop variant.
-    pub fn superloop_build(&self) -> bool {
-        self.build_cmd.contains("VARIANT=superloop")
+    /// The project's Makefile can also build the Rust/Embassy variant (make VARIANT=embassy).
+    pub fn has_embassy(&self) -> bool {
+        std::fs::read_to_string(Path::new(&self.project_dir).join("Makefile")).is_ok_and(|m| m.contains("VARIANT=embassy"))
+    }
+
+    /// Which variant the build command makes.
+    pub fn build_kind(&self) -> super::FwKind {
+        if self.build_cmd.contains("VARIANT=superloop") {
+            super::FwKind::Superloop
+        } else if self.build_cmd.contains("VARIANT=embassy") {
+            super::FwKind::Embassy
+        } else {
+            super::FwKind::Rtos
+        }
     }
 
     /// Build command and ELF path for one variant: (command, ELF relative to the project).
+    pub fn kind_build(&self, kind: super::FwKind) -> (String, String) {
+        match kind {
+            super::FwKind::Rtos => self.variant_build(false),
+            super::FwKind::Superloop => self.variant_build(true),
+            super::FwKind::Embassy => {
+                let (base, _) = self.variant_build(false);
+                (format!("{base} VARIANT=embassy"), format!("build/embassy/{}", self.board.profile().elf))
+            }
+        }
+    }
+
+    /// Build command and ELF path for one of the C variants.
     pub fn variant_build(&self, superloop: bool) -> (String, String) {
         let base: Vec<&str> = self.build_cmd.split_whitespace().filter(|w| !w.starts_with("VARIANT=")).collect();
         let mut cmd = base.join(" ");
@@ -491,7 +514,11 @@ mod tests {
         let mut c = Config { build_cmd: "make -j8".into(), ..Config::default() };
         assert_eq!(c.variant_build(true), ("make -j8 VARIANT=superloop".into(), "build/superloop/primGPT.elf".into()));
         c.build_cmd = "make -j8 VARIANT=superloop".into();
-        assert!(c.superloop_build());
+        assert_eq!(c.build_kind(), crate::core::FwKind::Superloop);
+        assert_eq!(
+            c.kind_build(crate::core::FwKind::Embassy),
+            ("make -j8 VARIANT=embassy".into(), "build/embassy/primGPT.elf".into())
+        );
         assert_eq!(c.variant_build(false), ("make -j8".into(), String::new()));
         assert_eq!(c.variant_build(true).0, "make -j8 VARIANT=superloop");
     }

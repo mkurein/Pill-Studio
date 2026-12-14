@@ -204,14 +204,18 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                     if ui.checkbox(&mut fram, format!("виртуальная память ({}) установлена", crate::core::boards::cur().spi_mem)).on_hover_text("снимите — и посмотрите, как прошивка сообщает об отказе микросхемы").changed() {
                         sh.job(Job::SimFram(fram));
                     }
-                    let mut sl = sh.st.sim_superloop;
-                    if ui
-                        .checkbox(&mut sl, "виртуальная плата — сборка «суперцикл»")
-                        .on_hover_text("Отвечать как make VARIANT=superloop: задания вместо задач, нет кучи и SysTick. Смена — как перепрошивка, плата перезагрузится.")
-                        .changed()
-                    {
-                        sh.job(Job::SimSuperloop(sl));
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        use crate::core::FwKind;
+                        ui.label("виртуальная плата играет сборку:").on_hover_text(
+                            "Смена — как перепрошивка, плата перезагрузится. Суперцикл: задания вместо задач, нет кучи и SysTick. \
+                             Embassy: async-задачи на Rust, нет кучи, SysTick и тика HAL.",
+                        );
+                        for k in [FwKind::Rtos, FwKind::Superloop, FwKind::Embassy] {
+                            if ui.selectable_label(sh.st.sim_kind == k, k.label()).clicked() && sh.st.sim_kind != k {
+                                sh.job(Job::SimKind(k));
+                            }
+                        }
+                    });
                 }
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {

@@ -2,8 +2,9 @@
 
 STM32F103C8 (Blue Pill) + FreeRTOS 10.0.1 + HAL. UART1 38400 бинарные
 команды с CRC16-MODBUS, SPI FRAM 32 KB, UART3 115200 debug log.
-RAM 20 KB (heap 2 KB), Flash 64 KB. Две сборки: `make` — FreeRTOS,
-`make VARIANT=superloop` — суперцикл без FreeRTOS (`docs/SUPERLOOP.md`, ADR-022).
+RAM 20 KB (heap 2 KB), Flash 64 KB. Три сборки: `make` — FreeRTOS,
+`make VARIANT=superloop` — суперцикл без FreeRTOS (`docs/SUPERLOOP.md`, ADR-022),
+`make VARIANT=embassy` — Rust + Embassy из `embassy/` (`docs/EMBASSY.md`, ADR-023).
 Команды протокола — `Core/Src/app.c`, задачи — `fw_rtos.c`, цикл — `fw_superloop.c`.
 
 Вторая плата — Black Pill (STM32F411CEU6, 96 MHz, RAM 128 KB): прошивка в
@@ -48,8 +49,9 @@ Toolchain из STM32CubeIDE 1.17.0 должен быть в PATH
 - `*FromISR` только из IRQ с приоритетом 5..15.
 - Меняешь протокол → сначала `docs/PROTOCOL.md`, потом обе прошивки
   (этот репозиторий и F411CE) и `studio/src/core/proto.rs` / `sim.rs`.
-- Обе сборки должны собираться (`make both`); проверка суперцикла —
-  `HIL_VARIANT=superloop tools/hil.py test`.
+- Все три сборки должны собираться (`make all3`); проверка —
+  `HIL_VARIANT=superloop|embassy tools/hil.py test`. Команды протокола меняются
+  в `app.c` и `embassy/src/main.rs` вместе; `embassy/` одинаковая в обоих репозиториях.
 - `fram.c`, `diag.c`, `uart.c`, `crc16.c`, `tools/hil.py` одинаковы в обоих
   репозиториях (кроме `#include` HAL) — правку переносить в оба.
 - Меняешь задачи / стеки / NVIC → обновить `docs/FREERTOS.md`.

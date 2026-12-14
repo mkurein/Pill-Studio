@@ -29,38 +29,44 @@ static const char *const job_name[3] = { "uart", "led", "sys" };
 static uint32_t job_run_us[3];            /* CPU time per job, wraps like FreeRTOS counters */
 static volatile uint8_t uart_stalled;     /* fault injection 1 */
 
-static void job_uart(void)
+/* Returns 1 if it had work: an empty poll counts as idle time of the loop. */
+static int job_uart(void)
 {
     uint8_t ch;
-    if (uart_stalled) return;             /* a stuck job: stops checking in */
+    int busy = 0;
+    if (uart_stalled) return 0;           /* a stuck job: stops checking in */
     diag_wdg_alive(DIAG_WDG_UART);
     while (uart1_rx_get(&ch, 0)) {
+        busy = 1;
         uint32_t waiting = uart1_rx_waiting() + 1u;
         if (waiting > g_diag.queue_peak) g_diag.queue_peak = waiting;
         app_rx_byte(ch);
     }
     /* The ISR stamps every byte, so a pass delayed by a long log line does
      * not shorten or stretch the gap. */
-    if (app_rx_busy() && uart1_rx_idle_ms() >= UART_TIMEOUT_MS) app_rx_end();
+    if (app_rx_busy() && uart1_rx_idle_ms() >= UART_TIMEOUT_MS) { app_rx_end(); busy = 1; }
+    return busy;
 }
 
-static void job_led(void)
+static int job_led(void)
 {
     diag_wdg_alive(DIAG_WDG_LED);
     app_led_tick();
+    return 1;
 }
 
-static void job_sys(void)
+static int job_sys(void)
 {
     app_sys_tick();
+    return 1;
 }
 
-static void run_job(uint32_t id, void (*fn)(void))
+static void run_job(uint32_t id, int (*fn)(void))
 {
     uint32_t t0 = diag_runtime_us();
-    fn();
+    int busy = fn();
     uint32_t dt = diag_runtime_us() - t0;
-    job_run_us[id] += dt;
+    if (busy) job_run_us[id] += dt;       /* CPU share: only passes with work */
     if (dt > g_diag.job_max_us[id]) g_diag.job_max_us[id] = dt;
 }
 

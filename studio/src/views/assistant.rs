@@ -1,5 +1,5 @@
 //! ИИ-помощник: an editable snapshot of every screen (links, build, g_diag,
-//! STATUS / TASKS / STATS, the loop of the superloop build, exchanges, log and
+//! STATUS / TASKS / STATS, the loop of the superloop or Embassy build, exchanges, log and
 //! the selected source lines) for Cursor / Codex, a local Ollama model or
 //! OpenAI, plus before/after measurements of the firmware kept in
 //! experiments.json. The model never gets control of the board or the code:
@@ -40,17 +40,17 @@ impl Trial {
         let kind = sh.st.fw_kind().unwrap_or_default();
         let load = match (&sh.st.tasks, &sh.st.tasks_prev) {
             (Some(t), Some(o)) => {
-                let idle = if kind == FwKind::Superloop { "loop" } else { "IDLE" };
+                let idle = kind.idle_name();
                 t.cpu_since(o).iter().find(|c| c.0 == idle).map(|c| 1.0 - c.1)
             }
             _ => None,
         };
-        let stack_min = if kind == FwKind::Superloop {
+        let stack_min = if kind.bare() {
             Some(s.stack_free_default)
         } else {
             [s.stack_free_default, s.stack_free_led, s.stack_free_uart].into_iter().filter(|v| *v > 0).min()
         };
-        let loop_max_us = sh.st.diag.as_ref().filter(|d| d.fw_kind == FwKind::Superloop).map(|d| d.loop_max_us);
+        let loop_max_us = sh.st.diag.as_ref().filter(|d| d.fw_kind.bare() && d.fw_kind == kind).map(|d| d.loop_max_us);
         Ok(Trial {
             time: chrono::Local::now().format("%F %T").to_string(),
             fw: sh.st.fw.clone().unwrap_or_default(),
@@ -358,6 +358,13 @@ pub fn snapshot(sh: &Shared, code: &str) -> String {
                 d.loop_count, d.loop_last_us, d.loop_max_us, d.job_max_us
             );
         }
+        if d.fw_kind == FwKind::Embassy {
+            let _ = writeln!(
+                out,
+                "Embassy: раундов опроса {}, последний {} мкс, самый долгий {} мкс; самый долгий опрос задач uart/led/sys {:?} мкс",
+                d.loop_count, d.loop_last_us, d.loop_max_us, d.job_max_us
+            );
+        }
     }
     if let Some(v) = &s.status {
         let _ = writeln!(
@@ -395,7 +402,11 @@ pub fn snapshot(sh: &Shared, code: &str) -> String {
             r(a.irq_systick, o.irq_systick),
             r(a.irq_tick, o.irq_tick),
             r(a.irq_usart1, o.irq_usart1),
-            if kind == Some(FwKind::Superloop) { "проходов цикла" } else { "переключений задач" },
+            match kind {
+                Some(FwKind::Superloop) => "проходов цикла",
+                Some(FwKind::Embassy) => "опросов задач",
+                _ => "переключений задач",
+            },
             r(a.ctx_switches, o.ctx_switches),
             a.msp_free,
             a.msp_size
@@ -429,14 +440,18 @@ fn advice(sh: &Shared) -> String {
         if v.uart_err + v.rx_crc_err + v.queue_full > 0 {
             return "Есть ошибки приёма UART1. Повторите тест надёжности на «UART-протоколе» и сравните счётчики при той же нагрузке.".into();
         }
-        let sl = s.fw_kind() == Some(FwKind::Superloop);
+        let sl = s.fw_kind().is_some_and(FwKind::bare);
         let low = if sl { v.stack_free_default < 128 } else { [v.stack_free_default, v.stack_free_led, v.stack_free_uart].iter().any(|x| *x > 0 && *x < 128) };
         if low {
             return "Запас стека меньше 128 Б. Найдите большой буфер на стеке и сделайте его статическим, затем повторите замер.".into();
         }
         if sl {
             if let Some(d) = s.diag.as_ref().filter(|d| d.loop_max_us > 10_000) {
-                return format!("Самый долгий проход суперцикла {} мкс — половина паузы конца кадра. Сократите строки лога или разбейте задание.", d.loop_max_us);
+                return if d.fw_kind == FwKind::Embassy {
+                    format!("Самый долгий раунд опроса Embassy {} мкс — половина паузы конца кадра. Ищите долгий участок без .await (лог, SPI) и разбейте его.", d.loop_max_us)
+                } else {
+                    format!("Самый долгий проход суперцикла {} мкс — половина паузы конца кадра. Сократите строки лога или разбейте задание.", d.loop_max_us)
+                };
             }
         }
         return "Ошибок не видно. Для оценки правки снимите замер до и после при одинаковой нагрузке.".into();

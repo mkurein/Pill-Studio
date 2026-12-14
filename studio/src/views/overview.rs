@@ -3,6 +3,7 @@
 use crate::app::{Act, Shared, View};
 use crate::core::boards::BoardId;
 use crate::core::config::{self, FirmwareProfile};
+use crate::core::FwKind;
 use crate::widgets::*;
 use crate::worker::Job;
 use eframe::egui::{self, RichText};
@@ -112,14 +113,19 @@ fn project(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         if cfg.has_variants() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Вариант прошивки").color(p.fg2));
-                let sl = cfg.superloop_build();
+                let cur = cfg.build_kind();
+                let emb = cfg.has_embassy();
                 ui.add_enabled_ui(idle, |ui| {
                     for (want, label, hint) in [
-                        (false, "FreeRTOS", "make → build/: задачи defaultTask, LedTask, Uart1Task"),
-                        (true, "Суперцикл", "make VARIANT=superloop → build/superloop/: один цикл без FreeRTOS"),
+                        (FwKind::Rtos, "FreeRTOS", "make → build/: задачи defaultTask, LedTask, Uart1Task"),
+                        (FwKind::Superloop, "Суперцикл", "make VARIANT=superloop → build/superloop/: один цикл без FreeRTOS"),
+                        (FwKind::Embassy, "Rust · Embassy", "make VARIANT=embassy → build/embassy/: async-задачи uart, led, sys на Embassy (embassy/, нужен cargo)"),
                     ] {
-                        if ui.selectable_label(sl == want, label).on_hover_text(hint).clicked() && sl != want {
-                            let (cmd, elf) = cfg.variant_build(want);
+                        if want == FwKind::Embassy && !emb {
+                            continue;
+                        }
+                        if ui.selectable_label(cur == want, label).on_hover_text(hint).clicked() && cur != want {
+                            let (cmd, elf) = cfg.kind_build(want);
                             let mut c = cfg.clone();
                             c.build_cmd = cmd;
                             sh.act(Act::SaveCfg(Box::new(c)));

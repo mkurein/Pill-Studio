@@ -3,7 +3,9 @@
 #
 #   make                    - FreeRTOS build:  build/primGPT.elf/.hex/.bin
 #   make VARIANT=superloop  - superloop build: build/superloop/primGPT.elf (no FreeRTOS)
-#   make both               - both of the above
+#   make VARIANT=embassy    - Rust/Embassy build: build/embassy/primGPT.elf (embassy/, cargo)
+#   make both               - FreeRTOS and superloop
+#   make all3               - all three
 #   make flash              - program via ST-Link (OpenOCD) and reset (FreeRTOS build)
 #   make clean
 
@@ -17,8 +19,12 @@ else ifeq ($(VARIANT),rtos)
 BUILD    := build
 RTOS     := 1
 VTAG     := freertos
+else ifeq ($(VARIANT),embassy)
+BUILD    := build/embassy
+RTOS     := 0
+VTAG     := embassy
 else
-$(error VARIANT must be rtos or superloop)
+$(error VARIANT must be rtos, superloop or embassy)
 endif
 PREFIX   ?= arm-none-eabi-
 CC       := $(PREFIX)gcc
@@ -83,9 +89,22 @@ $(BUILD)/%.o: %.s Makefile
 	@mkdir -p $(dir $@)
 	$(CC) -c $(ASFLAGS) $< -o $@
 
+ifeq ($(VARIANT),embassy)
+# Rust + Embassy (embassy/, the same crate in both board repos): cargo builds,
+# the ELF is copied next to the C builds so hil.py and Pill Studio find it.
+EMB_TARGET := thumbv7m-none-eabi
+EMB_ELF    := embassy/target/$(EMB_TARGET)/release/prim-embassy
+BUILD_DATE := $(shell date '+%b %d %Y %H:%M:%S')
+$(BUILD)/$(TARGET).elf: FORCE
+	cd embassy && FW_VERSION="$(FW_VERSION) $(BUILD_DATE)" cargo build --release --target $(EMB_TARGET) --features f103
+	@mkdir -p $(BUILD)
+	cp $(EMB_ELF) $@
+	$(SIZE) $@
+else
 $(BUILD)/$(TARGET).elf: $(OBJECTS)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
 	$(SIZE) $@
+endif
 
 $(BUILD)/%.hex: $(BUILD)/%.elf
 	$(OBJCOPY) -O ihex $< $@
@@ -101,11 +120,14 @@ both:
 	$(MAKE) VARIANT=rtos all
 	$(MAKE) VARIANT=superloop all
 
+all3: both
+	$(MAKE) VARIANT=embassy all
+
 flash: all
 	.venv/bin/python tools/hil.py flash --no-build
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all flash clean FORCE
+.PHONY: all both all3 flash clean FORCE
 -include $(OBJECTS:.o=.d)

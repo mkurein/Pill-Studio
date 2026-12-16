@@ -600,9 +600,12 @@ impl eframe::App for App {
                     View::Overview => views::overview::show(ui, sh, &mut vs.overview),
                     View::FirmwarePilot => {
                         let target = crate::firmware_pilot::Target {
-                            blue_pill: sh.cfg.board == BoardId::BluePill && boards::cur().id == BoardId::BluePill,
+                            board: (sh.cfg.board == boards::cur().id
+                                && crate::core::config::board_of(std::path::Path::new(&sh.cfg.project_dir)) == Some(sh.cfg.board))
+                                .then_some(sh.cfg.board),
                             primgpt: sh.primgpt(),
-                            superloop: sh.cfg.build_kind() == crate::core::FwKind::Superloop,
+                            superloop: sh.cfg.build_cmd.split_whitespace().filter(|v| v.starts_with("VARIANT="))
+                                .eq(["VARIANT=superloop"]),
                         };
                         let version = match sh.st.proto.as_deref() {
                             Some("виртуальная плата") => Some("нет (UART симулируется)"),

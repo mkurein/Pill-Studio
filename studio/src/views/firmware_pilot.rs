@@ -1,4 +1,5 @@
 //! Read-only pilot view. It can describe a plan but cannot start a hardware job.
+use crate::core::boards::BoardId;
 use crate::firmware_pilot::{verify_package, Target, VerifiedPackage};
 use eframe::egui::{self, RichText};
 use std::{path::Path, time::{Duration, Instant}};
@@ -26,7 +27,8 @@ impl St {
         if self.package.trim().is_empty() || self.key.trim().is_empty() {
             return Err("Укажите каталог пакета и отдельный доверенный открытый ключ.".into());
         }
-        verify_package(Path::new(self.package.trim()), Path::new(self.key.trim()))
+        let board = self.target.and_then(|t| t.board).ok_or("Плата не соответствует выбранному проекту.")?;
+        verify_package(Path::new(self.package.trim()), Path::new(self.key.trim()), board)
     }
 
     fn fail(&mut self, reason: String) {
@@ -88,7 +90,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut St, target: Target, device_version: O
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.heading("Подписанный пакет");
-        ui.label("Тест / разработка · Blue Pill (STM32F103C8T6) · Superloop");
+        if let Some(board) = target.board {
+            let p = board.profile();
+            ui.label(format!("Тест / разработка · {} ({}) · Superloop", p.board, p.chip));
+        } else {
+            ui.label("Выберите проект, соответствующий плате, в «Обзоре».");
+        }
         ui.label("Пилот: только файлы и сухой прогон. Подключение и запись Flash здесь отключены.");
         if offline {
             ui.label("Автономное окно: настройки устройства и порты не открываются.");
@@ -108,7 +115,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut St, target: Target, device_version: O
             if ui.button("Проверить подпись и образ").clicked() {
                 state.verify();
             }
-            if ui.add_enabled(state.verified.is_some() && target.compatible() && !busy,
+            if ui.add_enabled(state.verified.as_ref().is_some_and(|v| v.matches(target)) && !busy,
                               egui::Button::new("Сухой прогон")).clicked() {
                 state.preflight(target, busy);
             }
@@ -117,7 +124,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut St, target: Target, device_version: O
         ui.separator();
         if let Some(v) = &state.verified {
             ui.label(RichText::new("Подпись и образ: подтверждены для выбранного ключа").strong());
-            ui.label(format!("Версия пакета: {}", v.version()));
+            ui.label(format!("Подписанная цель: {} · Версия: {}", v.target(), v.version()));
             ui.monospace(format!("SHA-256: {}", v.image_sha256()));
         } else if let Some(e) = &state.reason {
             ui.label(RichText::new("Подпись и образ: не подтверждены").strong());
@@ -128,7 +135,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut St, target: Target, device_version: O
         ui.label("Flash по SWD: не проверена для этого пакета");
         ui.label(format!("Версия со слов платы: {}", device_version.unwrap_or("нет свежего ответа")));
         if !target.compatible() {
-            ui.label("Сухой прогон недоступен: в «Обзоре» выберите Blue Pill, primGPT и «Суперцикл».");
+            ui.label("Сухой прогон недоступен: в «Обзоре» выберите проект своей платы, primGPT и «Суперцикл».");
         } else if busy {
             ui.label("Дождитесь завершения текущего задания.");
         }
@@ -143,11 +150,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut St, target: Target, device_version: O
 /// Independent window for the pilot: never creates the usual App, Worker,
 /// port inventory or persistent settings. Same view as the Studio section.
 pub fn preview(seed_package: Option<String>, seed_key: Option<String>) -> eframe::Result {
-    struct Preview(St);
+    struct Preview(St, BoardId);
     impl eframe::App for Preview {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show(ui, &mut self.0, Target { blue_pill: true, primgpt: true, superloop: true }, None, false, true);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Ожидаемая плата:");
+                    for board in BoardId::ALL {
+                        ui.selectable_value(&mut self.1, board, board.profile().board);
+                    }
+                });
+                show(ui, &mut self.0, Target { board: Some(self.1), primgpt: true, superloop: true }, None, false, true);
             });
         }
     }
@@ -161,7 +174,7 @@ pub fn preview(seed_package: Option<String>, seed_key: Option<String>) -> eframe
             package: seed_package.unwrap_or_default(),
             key: seed_key.unwrap_or_default(),
             ..St::default()
-        })))
+        }, BoardId::BluePill)))
     }))
 }
 
@@ -169,7 +182,7 @@ pub fn preview(seed_package: Option<String>, seed_key: Option<String>) -> eframe
 #[cfg(test)]
 mod tests {
     use super::*;
-    const TARGET: Target = Target { blue_pill: true, primgpt: true, superloop: true };
+    const TARGET: Target = Target { board: Some(BoardId::BluePill), primgpt: true, superloop: true };
 
     #[test]
     fn render_empty_panel_offscreen_without_any_device() {
@@ -183,10 +196,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a separate Black Pill package and trusted public key"]
+    fn black_fixture_rejects_blue_selection_offscreen() {
+        let ctx = egui::Context::default();
+        let black = Target { board: Some(BoardId::BlackPill), ..TARGET };
+        let mut s = St {
+            package: std::env::var("F411_PILOT_PACKAGE").unwrap(),
+            key: std::env::var("F411_PILOT_PUBLIC").unwrap(),
+            target: Some(black),
+            ..St::default()
+        };
+        s.verify();
+        assert!(s.verified.is_some(), "{:?}", s.reason);
+        s.preflight(black, false);
+        assert!(s.plan.is_some());
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut s, TARGET, None, false, true));
+        });
+        assert!(s.plan.is_none() && s.verified.is_none());
+        s.verify();
+        assert!(s.verified.is_none());
+    }
+
+    #[test]
     #[ignore = "requires the separately provisioned local pilot package and public key"]
     fn real_fixture_preflight_and_target_invalidation_offscreen() {
         let ctx = egui::Context::default();
         let mut s = St {
+            target: Some(TARGET),
             package: std::env::var("F103_PILOT_PACKAGE").expect("set local fixture path"),
             key: std::env::var("F103_PILOT_PUBLIC").expect("set trusted public key path"),
             ..St::default()
@@ -205,6 +242,7 @@ mod tests {
         let wrong = Target { superloop: false, ..TARGET };
         assert!(!draw(&mut s, wrong).shapes.is_empty());
         assert!(s.plan.is_none() && s.verified.is_none());
+        s.target = Some(TARGET);
         s.verify();
         s.key.push_str(".missing");
         s.preflight(TARGET, false);

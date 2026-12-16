@@ -531,6 +531,22 @@ mod tests {
     }
 
     #[test]
+    fn black_variants_keep_their_own_elf_when_switching() {
+        use crate::core::FwKind;
+        let mut c = Config { board: BoardId::BlackPill, build_cmd: "make -j8 VARIANT=embassy".into(), ..Config::default() };
+        for (kind, cmd, path) in [
+            (FwKind::Superloop, "make -j8 VARIANT=superloop", "build/superloop/primGPT_F411.elf"),
+            (FwKind::Embassy, "make -j8 VARIANT=embassy", "build/embassy/primGPT_F411.elf"),
+            (FwKind::Rtos, "make -j8", ""),
+        ] {
+            let (new_cmd, new_path) = c.kind_build(kind);
+            assert_eq!((new_cmd.as_str(), new_path.as_str()), (cmd, path));
+            c.build_cmd = new_cmd;
+            assert_eq!(c.build_kind(), kind);
+        }
+    }
+
+    #[test]
     fn editor_follow_defaults_off_and_respects_saved_preference() {
         let saved = |json| serde_json::from_str::<Config>(json).unwrap();
         assert_eq!(saved(r#"{"editor_cmd":"cursor"}"#).editor(), None);

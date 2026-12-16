@@ -1380,7 +1380,21 @@ impl Eng {
             c
         };
         c.current_dir(dir);
-        if !toolchain.is_empty() {
+        let mut words = cmdline.split_whitespace();
+        if cfg!(target_os = "macos") && words.next() == Some("make") && words.any(|w| w == "VARIANT=embassy") {
+            // Finder/Dock do not load shell profiles. Only this build child needs rustup.
+            let mut paths: Vec<PathBuf> = std::env::split_paths(toolchain).filter(|p| !p.as_os_str().is_empty()).collect();
+            let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from)
+                .filter(|p| p.is_absolute()).or_else(|| dirs::home_dir().map(|p| p.join(".cargo")));
+            paths.extend(cargo_home.map(|h| h.join("bin")));
+            paths.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+            if let Some(old) = std::env::var_os("PATH") {
+                paths.extend(std::env::split_paths(&old));
+            }
+            if let Ok(value) = std::env::join_paths(paths) {
+                c.env("PATH", value);
+            }
+        } else if !toolchain.is_empty() {
             let sep = if cfg!(windows) { ";" } else { ":" };
             let path = std::env::var("PATH").unwrap_or_default();
             c.env("PATH", format!("{}{}{}", toolchain, sep, path));
@@ -2130,4 +2144,47 @@ fn git_state(dir: &std::path::Path) -> String {
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
     let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
     format!("{branch} {head}{}", if dirty { " +изм." } else { "" })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod black_build_tests {
+    use super::*;
+    use crate::core::{boards::BoardId, FwKind};
+
+    #[test]
+    fn mac_finder_embassy_includes_rustup_preserves_custom_toolchain() {
+        let custom = "/tmp/Arm Tools/bin";
+        let cmd = Eng::shell("make -j8 VARIANT=embassy", "/tmp/Black Pill", custom);
+        let path = cmd.get_envs().find(|(k, _)| *k == "PATH").unwrap().1.unwrap();
+        let dirs: Vec<_> = std::env::split_paths(path).collect();
+        assert_eq!(dirs[0], PathBuf::from(custom));
+        assert!(dirs.iter().any(|d| d == &PathBuf::from("/opt/homebrew/bin")));
+        assert_eq!(cmd.get_current_dir(), Some(std::path::Path::new("/tmp/Black Pill")));
+    }
+
+    #[test]
+    #[ignore = "set F411_TEST_ROOT to a trusted, isolated F411CE checkout; builds only, no hardware"]
+    fn black_real_variants_from_finder_path() {
+        let dir = std::env::var("F411_TEST_ROOT").unwrap();
+        let mut cfg = Config { board: BoardId::BlackPill, project_dir: dir.clone(), build_cmd: "make -j6".into(), ..Config::default() };
+        assert_eq!(crate::core::config::board_of(std::path::Path::new(&dir)), Some(cfg.board));
+        assert_eq!(cfg.firmware_profile(), FirmwareProfile::PrimGpt);
+        assert!(cfg.has_variants() && cfg.has_embassy());
+        for (kind, subdir) in [(FwKind::Superloop, "superloop"), (FwKind::Embassy, "embassy"), (FwKind::Rtos, "")] {
+            let (cmd, rel) = cfg.kind_build(kind);
+            cfg.build_cmd = cmd.clone();
+            cfg.projects.entry(dir.clone()).or_default().elf = rel;
+            assert_eq!(cfg.build_kind(), kind);
+            let mut build = Eng::shell(&cmd, &dir, "");
+            let out = build.env("CARGO_NET_OFFLINE", "true").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let path = cfg.elf_override().unwrap_or_else(|| {
+                elf::discover(std::path::Path::new(&dir), Some(cfg.board.profile().elf)).unwrap().unwrap()
+            });
+            assert_eq!(path, PathBuf::from(&dir).join("build").join(subdir).join("primGPT_F411.elf"));
+            let parsed = elf::Elf::load(&path).unwrap();
+            assert!(!parsed.flash_image.is_empty());
+            println!("{cmd} -> {}", path.display());
+        }
+    }
 }

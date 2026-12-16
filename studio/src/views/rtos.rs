@@ -32,15 +32,26 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             h1(ui, &p, "Исполнение · Rust · Embassy", "без FreeRTOS · async-задачи uart / led / sys на одном исполнителе · один стек MSP · данные — STATUS, TASKS, STATS и g_diag по SWD");
         } else if sl {
             h1(ui, &p, "Исполнение · суперцикл", "без FreeRTOS · один цикл в main() · задания uart / led / sys · данные — STATUS, TASKS, STATS и g_diag по SWD");
-        } else {
+        } else if kind == Some(FwKind::Rtos) {
             h1(ui, &p, "Исполнение · FreeRTOS 10.0.1", "heap_4 · тик 1 кГц · вытесняющая многозадачность · данные — команда STATUS и g_diag по SWD");
+        } else {
+            h1(ui, &p, "Исполнение", "Тип прошивки ещё не подтверждён");
         }
         ui.horizontal(|ui| {
-            ui.label("Прошивка на плате:");
             match kind {
-                Some(k) => badge(ui, &p, k.label(), if emb { p.warn } else if sl { p.sig } else { p.accent }),
+                Some(k) => {
+                    ui.label(if sh.st.firmware_is_simulated() { "Симуляция:" } else { "Прошивка на плате:" });
+                    badge(ui, &p, k.label(), if emb { p.warn } else if sl { p.sig } else { p.accent });
+                }
                 None => {
-                    ui.label(RichText::new("ещё не известна — запросите PING или STATUS").color(p.muted));
+                    let message = if sh.st.proto.is_some() {
+                        "UART1 подключён. Ожидание ответа PING или TASKS."
+                    } else if sh.st.swd.is_some() {
+                        "SWD подключён. Прочитайте g_diag, чтобы определить прошивку."
+                    } else {
+                        "Нет подключения: подключите UART1 или SWD."
+                    };
+                    ui.label(RichText::new(message).color(p.muted));
                 }
             }
             ui.label(RichText::new("ⓘ").color(p.muted)).on_hover_text(
@@ -71,13 +82,23 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 ui.selectable_value(&mut st.window_s, s, format!("{} с", s));
             }
         });
-        let Some(s) = sh.st.status else {
+        // STATUS has common fields, but this page also renders firmware-specific
+        // task names, diagrams and heap semantics. Never guess them from STATUS.
+        if kind.is_none() {
+            return;
+        }
+        let Some(s) = sh.st.status.filter(|_| sh.st.proto.is_some()) else {
             ui.add_space(20.0);
             card(ui, &p, "", |ui| {
                 ui.label(RichText::new("Нет данных STATUS").strong());
                 para(ui, &p, "Подключите UART1 (или виртуальную плату) на экране «Обзор» и включите опрос.");
             });
-            flow(ui, sh);
+            match kind {
+                Some(FwKind::Embassy) => flow_embassy(ui, sh),
+                Some(FwKind::Superloop) => flow_superloop(ui, sh),
+                Some(FwKind::Rtos) => flow(ui, sh),
+                None => {},
+            }
             return;
         };
         ui.add_space(6.0);

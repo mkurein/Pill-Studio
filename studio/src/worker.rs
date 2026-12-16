@@ -123,6 +123,7 @@ pub struct State {
     pub fw: Option<String>,
     pub status: Option<Status>,
     pub status_t: f64,
+    pub telemetry_epoch: u64,
     pub polling: bool,
     pub poll_ms: u64,
     pub swd: Option<String>,
@@ -233,17 +234,38 @@ impl State {
             || self.swd.as_deref() == Some("виртуальная плата")
     }
 
-    /// FreeRTOS, superloop or Embassy, from what the board told last: PING over UART1,
-    /// `g_diag.fw_kind` over SWD, or the job names in the TASKS reply.
-    /// `None` until one of them was read.
+    fn clear_uart_telemetry(&mut self) {
+        self.fw = None;
+        self.status = None;
+        self.status_t = 0.0;
+        self.tasks = None;
+        self.tasks_prev = None;
+        self.tasks_missing = false;
+        self.stats = None;
+        self.stats_prev = None;
+        self.stats_missing = false;
+        self.telemetry_epoch = self.telemetry_epoch.wrapping_add(1);
+    }
+
+    /// For the current firmware view, UART1 takes precedence. Without it,
+    /// SWD supplies the source, even when the log channel has a different source.
+    pub fn firmware_is_simulated(&self) -> bool {
+        self.proto.as_ref().or(self.swd.as_ref()).is_some_and(|x| x == "виртуальная плата")
+    }
+
     pub fn fw_kind(&self) -> Option<crate::core::FwKind> {
         use crate::core::FwKind;
-        if let Some(v) = &self.fw {
-            return Some(FwKind::from_ping(v));
+        if self.proto.is_some() {
+            if let Some(v) = self.fw.as_deref().filter(|v| !v.trim().is_empty()) {
+                return Some(FwKind::from_ping(v));
+            }
+            if let Some(t) = self.tasks.as_ref().filter(|t| !t.tasks.is_empty()) {
+                return Some(FwKind::from_task_names(t.tasks.iter().map(|x| x.name.as_str())));
+            }
         }
-        if let Some(t) = &self.tasks {
-            return Some(FwKind::from_task_names(t.tasks.iter().map(|x| x.name.as_str())));
-        }
+        // A real UART cannot borrow firmware identity from simulated SWD or vice versa.
+        self.swd.as_deref()
+            .filter(|x| (*x == "виртуальная плата") == self.firmware_is_simulated())?;
         self.diag.as_ref().filter(|d| d.valid()).map(|d| d.fw_kind)
     }
 }
@@ -447,13 +469,19 @@ impl Eng {
             || !self.out.toasts.is_empty()
             || !self.out.samples.is_empty();
         let mut ib = lock(inbox);
+        // The UI might not have collected the last publication yet. Don't
+        // deliver samples from the old UART session with a new State.
+        let new_epoch = ib.state.as_ref().is_some_and(|old| old.telemetry_epoch != self.st.telemetry_epoch);
+        if new_epoch {
+            ib.samples.clear();
+        }
         ib.state = Some(self.st.clone());
         ib.txns.append(&mut self.out.txns);
         ib.lines.append(&mut self.out.lines);
         ib.samples.append(&mut self.out.samples);
         ib.toasts.append(&mut self.out.toasts);
         ib.runs.append(&mut self.out.runs);
-        changed || self.bg.is_some() || std::mem::take(&mut self.repaint)
+        changed || new_epoch || self.bg.is_some() || std::mem::take(&mut self.repaint)
     }
 
     fn push_line(&mut self, text: String) {
@@ -494,7 +522,17 @@ impl Eng {
             self.robust_step();
         } else if self.st.polling && self.proto.is_some() && self.last_poll.elapsed() >= Duration::from_millis(self.st.poll_ms) {
             self.last_poll = Instant::now();
-            self.transact(vec![CMD_STATUS], false, true);
+            let reply = self.transact(vec![CMD_STATUS], false, true);
+            // A silent/unresponsive board can leave the OS COM handle open.
+            // Hide old telemetry but keep polling so a recovering board is detected.
+            if self.proto.is_some() && !reply.is_some_and(|r| r.status == ST_OK && Status::decode(&r.payload).is_some()) {
+                if self.st.fw.is_some() || self.st.status.is_some() || self.st.tasks.is_some() || self.st.stats.is_some() {
+                    self.clear_uart_telemetry();
+                }
+            }
+            if self.proto.is_some() && self.st.fw.is_none() && self.st.status.is_some() {
+                self.transact(vec![CMD_PING], false, true);
+            }
             if !self.st.tasks_missing && self.proto.is_some() {
                 let r = self.transact(vec![CMD_TASKS], false, true);
                 self.st.tasks_missing = r.is_some_and(|r| r.status == ST_UNKNOWN_CMD);
@@ -514,6 +552,7 @@ impl Eng {
         if dead {
             self.swd = None;
             self.st.swd = None;
+            self.st.diag = None;
             self.toast(Tone::Err, "OpenOCD завершился — SWD отключён");
         }
         self.watch_stops();
@@ -707,6 +746,19 @@ impl Eng {
         self.last_jump = None;
     }
 
+    fn clear_uart_telemetry(&mut self) {
+        self.st.clear_uart_telemetry();
+        self.out.samples.clear();
+        self.repaint = true;
+    }
+
+    fn close_proto(&mut self) {
+        self.proto = None;
+        self.st.proto = None;
+        self.st.polling = false;
+        self.clear_uart_telemetry();
+    }
+
     fn use_project(&mut self, cfg: &Config) {
         self.proto = None;
         self.log = None;
@@ -722,7 +774,7 @@ impl Eng {
         self.out.txns.clear();
         self.out.lines.clear();
         self.out.samples.clear();
-        self.st = State { poll_ms: self.st.poll_ms, sim_nor: true, ..Default::default() };
+        self.st = State { poll_ms: self.st.poll_ms, sim_nor: true, telemetry_epoch: self.st.telemetry_epoch.wrapping_add(1), ..Default::default() };
         self.invalidate_elf_state();
         self.last_watch = Instant::now();
         self.watch_project();
@@ -743,8 +795,7 @@ impl Eng {
                 Ok(v) => v,
                 Err(e) => {
                     self.toast(Tone::Err, format!("UART1: {}", e));
-                    self.proto = None;
-                    self.st.proto = None;
+                    self.close_proto();
                     return None;
                 }
             },
@@ -1029,7 +1080,8 @@ impl Eng {
                 }
             }
             Some(CMD_RESET) => {
-                self.st.fw = None;
+                self.clear_uart_telemetry();
+                self.st.diag = None;
             }
             _ => {}
         }
@@ -1445,33 +1497,34 @@ impl Eng {
             return;
         }
         match job {
-            Job::ProtoOpen(name) => match ProtoPort::open(&name) {
-                Ok(p) => {
-                    self.proto = Some(Proto::Serial(p));
-                    self.st.proto = Some(name.clone());
-                    self.st.fw = None;
-                    self.st.tasks = None;
-                    self.st.tasks_prev = None;
-                    self.st.tasks_missing = false;
-                    self.st.stats = None;
-                    self.st.stats_prev = None;
-                    self.st.stats_missing = false;
-                    let r = self.transact(vec![CMD_PING], false, false);
-                    match r {
-                        Some(_) => {
-                            self.toast(Tone::Ok, format!("UART1 {}: плата ответила", name));
-                            self.st.polling = true;
-                            self.transact(vec![CMD_STATUS], false, false);
+            Job::ProtoOpen(name) => {
+                self.close_proto();
+                self.st.diag = None;
+                match ProtoPort::open(&name) {
+                    Ok(p) => {
+                        self.proto = Some(Proto::Serial(p));
+                        self.st.proto = Some(name.clone());
+                        self.st.polling = true;
+                        self.last_poll = Instant::now();
+                        let r = self.transact(vec![CMD_PING], false, false);
+                        match r {
+                            Some(r) if r.status == ST_OK && self.st.fw.as_ref().is_some_and(|v| !v.trim().is_empty()) => {
+                                self.toast(Tone::Ok, format!("UART1 {}: плата ответила", name));
+                                self.transact(vec![CMD_STATUS], false, false);
+                            }
+                            _ if self.proto.is_some() => self.toast(
+                                Tone::Warn,
+                                format!("UART1 {} открыт, но PING без ответа — проверьте провода TX↔RX и что это USART1", name),
+                            ),
+                            _ => {}
                         }
-                        None => self.toast(
-                            Tone::Warn,
-                            format!("UART1 {} открыт, но PING без ответа — проверьте провода TX↔RX и что это USART1", name),
-                        ),
                     }
+                    Err(e) => self.toast(Tone::Err, e),
                 }
-                Err(e) => self.toast(Tone::Err, e),
-            },
+            }
             Job::ProtoSim => {
+                self.close_proto();
+                self.st.diag = None;
                 self.proto = Some(Proto::Sim);
                 self.st.proto = Some("виртуальная плата".into());
                 self.st.tasks_missing = false;
@@ -1481,14 +1534,7 @@ impl Eng {
                 self.transact(vec![CMD_STATUS], false, false);
                 self.toast(Tone::Info, "UART1 → виртуальная плата");
             }
-            Job::ProtoClose => {
-                self.st.tasks = None;
-                self.st.tasks_prev = None;
-                self.st.tasks_missing = false;
-                self.proto = None;
-                self.st.proto = None;
-                self.st.polling = false;
-            }
+            Job::ProtoClose => self.close_proto(),
             Job::LogOpen(name) => {
                 let sink = Arc::new(Mutex::new(vec![]));
                 match LogPort::open(&name, sink.clone()) {
@@ -1601,6 +1647,7 @@ impl Eng {
                 );
             }
             Job::SwdOpen(cfg) => {
+                self.st.diag = None;
                 self.swd = None;
                 let cfg = cfg.with_target(boards::cur().ocd_target);
                 match OpenOcd::start(&cfg) {
@@ -1627,6 +1674,7 @@ impl Eng {
                 }
             }
             Job::SwdSim => {
+                self.st.diag = None;
                 self.swd = Some(Swd::Sim);
                 self.st.swd = Some("виртуальная плата".into());
                 self.st.swd_voltage = Some("3.30 В".into());
@@ -1634,6 +1682,7 @@ impl Eng {
                 self.st.swd_state = "running".into();
             }
             Job::SwdClose => {
+                self.st.diag = None;
                 self.swd = None;
                 self.st.flash_check = None;
                 self.st.swd = None;
@@ -1830,18 +1879,10 @@ impl Eng {
                 self.profile = profile;
                 if profile == FirmwareProfile::Swd {
                     self.run(Job::SimStop);
-                    self.proto = None;
+                    self.close_proto();
                     self.log = None;
-                    self.st.proto = None;
                     self.st.log = None;
-                    self.st.fw = None;
-                    self.st.status = None;
                     self.st.diag = None;
-                    self.st.tasks = None;
-                    self.st.tasks_prev = None;
-                    self.st.stats = None;
-                    self.st.stats_prev = None;
-                    self.st.polling = false;
                     self.robust_q.clear();
                     self.robust_prev = None;
                     self.robust_first = None;
@@ -1864,13 +1905,12 @@ impl Eng {
             Job::Flash(cfg) => self.flash(cfg, false),
             Job::HilTest(cfg) => {
                 // hil.py needs the ports and the ST-Link for itself
-                self.proto = None;
+                self.close_proto();
+                self.st.diag = None;
                 self.log = None;
                 self.swd = None;
-                self.st.proto = None;
                 self.st.log = None;
                 self.st.swd = None;
-                self.st.polling = false;
                 let py = cfg.python();
                 let mut c = Command::new(if py.exists() { py.to_string_lossy().to_string() } else { "python3".into() });
                 c.arg("tools/hil.py").arg("test").current_dir(&cfg.project_dir);
@@ -1889,9 +1929,7 @@ impl Eng {
             Job::SimStop => {
                 let mut stopped = false;
                 if matches!(self.proto, Some(Proto::Sim)) {
-                    self.proto = None;
-                    self.st.proto = None;
-                    self.st.polling = false;
+                    self.close_proto();
                     stopped = true;
                 }
                 if matches!(self.log, Some(LogSrc::Sim)) {
@@ -1902,6 +1940,7 @@ impl Eng {
                 if matches!(self.swd, Some(Swd::Sim)) {
                     self.swd = None;
                     self.st.swd = None;
+                    self.st.diag = None;
                     self.st.regs.clear();
                     stopped = true;
                 }
@@ -1916,15 +1955,108 @@ impl Eng {
             Job::SimKind(kind) => {
                 self.sim.set_kind(kind);
                 self.st.sim_kind = kind;
+                if matches!(self.swd, Some(Swd::Sim)) {
+                    self.st.diag = None;
+                }
                 if self.st.proto.as_deref() == Some("виртуальная плата") {
-                    self.st.fw = Some(self.sim.version().to_string());
-                    self.st.tasks = None;
-                    self.st.tasks_prev = None;
-                    self.st.stats = None;
-                    self.st.stats_prev = None;
+                    self.clear_uart_telemetry();
+                    self.transact(vec![CMD_PING], false, false);
+                    self.transact(vec![CMD_STATUS], false, false);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod firmware_session_tests {
+    use super::*;
+    use crate::core::FwKind;
+
+    fn uart_state() -> State {
+        State {
+            proto: Some("COM4".into()),
+            fw: Some("v0.6.2".into()),
+            status: Status::decode(&[0; 56]),
+            polling: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn disconnected_uart_never_contributes_firmware_identity() {
+        let mut st = uart_state();
+        assert_eq!(st.fw_kind(), Some(FwKind::Rtos));
+        st.proto = None; // transport can disappear before the next sample
+        assert_eq!(st.fw_kind(), None);
+        st.clear_uart_telemetry();
+        assert!(st.status.is_none());
+        assert_eq!(st.status_t, 0.0);
+        assert_eq!(st.telemetry_epoch, 1);
+    }
+
+    #[test]
+    fn reopening_uart_waits_for_the_current_firmware() {
+        let mut st = uart_state();
+        st.clear_uart_telemetry();
+        assert_eq!(st.fw_kind(), None);
+        assert!(st.status.is_none());
+        st.fw = Some(String::new());
+        assert_eq!(st.fw_kind(), None);
+        st.fw = Some("v0.6.2 superloop".into());
+        assert_eq!(st.fw_kind(), Some(FwKind::Superloop));
+    }
+
+    #[test]
+    fn worker_stops_simulation_without_leaving_live_samples() {
+        let cfg = Config::default();
+        let worker = Worker::spawn(egui::Context::default(), Arc::new(Vec::new()), &cfg);
+        let finish = || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while worker.busy() {
+                assert!(Instant::now() < deadline, "worker did not finish the job");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            worker.take()
+        };
+        worker.send(Job::ProtoSim);
+        let connected = finish().state.unwrap();
+        assert!(connected.firmware_is_simulated());
+        assert!(connected.status.is_some());
+        worker.send(Job::SimKind(FwKind::Superloop));
+        assert_eq!(finish().state.unwrap().fw_kind(), Some(FwKind::Superloop));
+        worker.send(Job::SimStop);
+        let update = finish();
+        let closed = update.state.unwrap();
+        assert!(closed.proto.is_none());
+        assert!(closed.fw_kind().is_none());
+        assert!(closed.status.is_none());
+        assert!(update.samples.is_empty());
+        assert!(closed.telemetry_epoch > connected.telemetry_epoch);
+    }
+
+    #[test]
+    fn swd_only_uses_live_diagnostics() {
+        let mut st = uart_state();
+        st.proto = None;
+        st.swd = Some("ST-Link (OpenOCD)".into());
+        st.diag = Some(Diag { magic: crate::core::DIAG_MAGIC, fw_kind: FwKind::Embassy, ..Default::default() });
+        assert_eq!(st.fw_kind(), Some(FwKind::Embassy));
+        st.swd = None;
+        assert_eq!(st.fw_kind(), None);
+    }
+
+    #[test]
+    fn sim_badge_uses_the_active_diagnostic_source_not_the_log_port() {
+        let mut st = uart_state();
+        st.log = Some("виртуальная плата".into());
+        assert!(!st.firmware_is_simulated());
+        st.proto = Some("виртуальная плата".into());
+        assert!(st.firmware_is_simulated());
+        st.proto = None;
+        st.clear_uart_telemetry();
+        assert_eq!(st.fw_kind(), None);
+        assert!(!st.firmware_is_simulated());
     }
 }
 

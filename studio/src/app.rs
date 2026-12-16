@@ -222,6 +222,9 @@ impl App {
     fn refresh(&mut self) {
         let u = self.worker.take();
         if let Some(s) = u.state {
+            if self.sh.st.telemetry_epoch != s.telemetry_epoch {
+                self.sh.samples.clear();
+            }
             self.sh.st = s;
         }
         self.sh.txns.extend(u.txns);

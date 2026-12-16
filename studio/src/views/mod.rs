@@ -18,3 +18,4 @@ pub mod swd_help;
 pub mod live;
 pub mod assistant;
 pub mod scope;
+pub mod firmware_pilot;

@@ -9,6 +9,7 @@ mod app;
 mod canvas;
 mod core;
 mod fmt;
+mod firmware_pilot;
 mod shots;
 mod theme;
 mod views;
@@ -18,6 +19,19 @@ mod worker;
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn main() -> eframe::Result {
+    if let Some(code) = firmware_pilot::dispatch(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-fw-package")) {
+        let package = args.next().map(|p| p.to_string_lossy().into_owned());
+        let key = args.next().map(|p| p.to_string_lossy().into_owned());
+        if package.is_some() != key.is_some() || args.next().is_some() {
+            eprintln!("usage: --preview-fw-package [PACKAGE_DIR TRUSTED_PUBLIC_KEY]");
+            std::process::exit(1);
+        }
+        return views::firmware_pilot::preview(package, key);
+    }
     let mut viewport = eframe::egui::ViewportBuilder::default();
     match eframe::icon_data::from_png_bytes(ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),

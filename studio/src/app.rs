@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Overview,
+    FirmwarePilot,
     PrimGpt,
     Board,
     Mcu,
@@ -42,6 +43,7 @@ impl View {
 /// (view, icon, title, hint). Everyday screens, always visible (as in H7 Studio).
 pub const NAV: &[(View, &str, &str, &str)] = &[
     (View::Overview, "◉", "Обзор", "проект, вариант прошивки, сборка, сверка и подключение ST-Link"),
+    (View::FirmwarePilot, "✓", "Подписанный пакет", "Отдельная проверка подписи и сухой прогон, без записи Flash"),
     (View::PrimGpt, "◇", "primGPT", "UART, STATUS, симулятор и автотест"),
     (View::Rtos, "⟳", "Исполнение", "FreeRTOS: задачи, стеки, куча · суперцикл: задания и время прохода"),
     (View::Scope, "∿", "Осциллограф", "счётчики и запасы во времени, событие-триггер, запись и CSV"),
@@ -130,6 +132,7 @@ impl Shared {
 #[derive(Default)]
 pub struct ViewState {
     pub overview: views::overview::St,
+    pub firmware_pilot: views::firmware_pilot::St,
     pub primgpt: views::primgpt::St,
     pub board: views::board::St,
     pub mcu: views::mcu::St,
@@ -225,6 +228,11 @@ impl App {
             if self.sh.st.telemetry_epoch != s.telemetry_epoch {
                 self.sh.samples.clear();
             }
+            if self.sh.st.proto != s.proto || self.sh.st.swd != s.swd
+                || self.sh.st.telemetry_epoch != s.telemetry_epoch
+            {
+                self.vs.firmware_pilot.invalidate();
+            }
             self.sh.st = s;
         }
         self.sh.txns.extend(u.txns);
@@ -279,7 +287,17 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, a: Act) {
         match a {
-            Act::Job(j) => self.worker.send(*j),
+            Act::Job(j) => {
+                if matches!(&*j, Job::BuildFlash(_) | Job::BuildDebug(_) | Job::Flash(_)
+                    | Job::HilTest(_) | Job::OcdExec(_) | Job::WriteWord(..)
+                    | Job::SwdOpen(_) | Job::SwdClose | Job::SwdSim | Job::SwdCtl(_)
+                    | Job::ProtoOpen(_) | Job::ProtoClose | Job::ProtoSim | Job::SimStop
+                    | Job::Project(_) | Job::Board(..) | Job::Profile(_) | Job::LoadElf(_))
+                {
+                    self.vs.firmware_pilot.invalidate();
+                }
+                self.worker.send(*j)
+            }
             Act::Go(v) if !v.requires_primgpt() || self.sh.primgpt() => self.sh.view = v,
             Act::Go(_) => {},
             Act::Toast(t, s) => self.toast(t, s),
@@ -290,6 +308,12 @@ impl App {
                 self.sh.cfg.save();
             }
             Act::SaveCfg(c) => {
+                if c.board != self.sh.cfg.board || c.project_dir != self.sh.cfg.project_dir
+                    || c.build_kind() != self.sh.cfg.build_kind()
+                    || c.firmware_profile() != self.sh.cfg.firmware_profile()
+                {
+                    self.vs.firmware_pilot.invalidate();
+                }
                 if c.poll_ms != self.sh.cfg.poll_ms {
                     self.worker.send(Job::PollMs(c.poll_ms));
                 }
@@ -318,6 +342,7 @@ impl App {
                 }
                 self.sh.cfg.projects.entry(self.sh.cfg.project_dir.clone()).or_default().profile = Some(profile);
                 self.sh.cfg.save();
+                self.vs.firmware_pilot.invalidate();
                 self.sh.profile = profile;
                 self.sh.txns.clear();
                 self.sh.lines.clear();
@@ -335,6 +360,7 @@ impl App {
                 self.sh.cfg.save();
                 self.vs.settings = Default::default();
                 self.vs.debug = Default::default();
+                self.vs.firmware_pilot.invalidate();
                 self.worker.send(Job::LoadElf(self.sh.cfg.elf_override()));
             }
             Act::Board(id) => {
@@ -572,6 +598,19 @@ impl eframe::App for App {
                 let vs = &mut self.vs;
                 match sh.view {
                     View::Overview => views::overview::show(ui, sh, &mut vs.overview),
+                    View::FirmwarePilot => {
+                        let target = crate::firmware_pilot::Target {
+                            blue_pill: sh.cfg.board == BoardId::BluePill && boards::cur().id == BoardId::BluePill,
+                            primgpt: sh.primgpt(),
+                            superloop: sh.cfg.build_kind() == crate::core::FwKind::Superloop,
+                        };
+                        let version = match sh.st.proto.as_deref() {
+                            Some("виртуальная плата") => Some("нет (UART симулируется)"),
+                            Some(_) => sh.st.fw.as_deref().filter(|v| !v.trim().is_empty()),
+                            None => None,
+                        };
+                        views::firmware_pilot::show(ui, &mut vs.firmware_pilot, target, version, sh.busy, false);
+                    }
                     View::PrimGpt => views::primgpt::show(ui, sh, &mut vs.primgpt),
                     View::Board => views::board::show(ui, sh, &mut vs.board),
                     View::Mcu => views::mcu::show(ui, sh, &mut vs.mcu),

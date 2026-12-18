@@ -1,5 +1,6 @@
-//! «Правка кода»: change a number in the real firmware source, build, flash,
-//! and see the board do it — without leaving the studio. The numbers are the
+//! «Правка кода»: find a place in the firmware, open it in your editor (Zed,
+//! VS Code, Cursor, TextEdit/Notepad or your own command), save there, then
+//! build, flash and check the board from here. Quick numbers are the
 //! `// studio:` lines of the tunables file (`core::tunables`).
 
 use crate::app::{Act, Shared, View};
@@ -27,6 +28,14 @@ pub struct St {
     waiting: Option<u64>,
     /// Replaces `note` when that measurement arrives.
     note_after: Option<String>,
+    source: super::sources::St,
+    /// Files changed against git (`git status --porcelain`), refreshed with the tunables.
+    changed: Vec<String>,
+    /// Build and flash by itself when a source file is saved.
+    auto_flash: bool,
+    /// Sources stamp already built automatically, and when the stamp last moved.
+    auto_done: Option<u64>,
+    seen_src: Option<(u64, Instant)>,
 }
 
 const MEASURE_MS: u64 = 4000;
@@ -52,6 +61,22 @@ fn reload(st: &mut St, dir: &Path, kind: FwKind) {
         }
     }
     st.committed = tunables::committed(dir, kind);
+    st.changed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.contains("build/")).map(|l| l.get(3..).unwrap_or(l).to_string()).collect())
+        .unwrap_or_default();
+}
+
+fn build_flash(sh: &Shared, st: &mut St) {
+    sh.job(Job::BuildFlash(sh.cfg.clone()));
+    st.after_flash = Some(0);
+    st.note = None;
 }
 
 fn measure(sh: &Shared, st: &mut St) {
@@ -76,7 +101,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         } else if stage == 1 && sh.st.job.is_none() && !sh.busy {
             st.after_flash = None;
             if sh.st.job_ok == Some(true) && real_swd {
-                st.note = Some("Прошито. Замеряю мигание на плате…".into());
+                st.note = Some("Прошито. Замеряю мигание PC13 на плате…".into());
                 st.note_after = Some("Замер сделан сразу после прошивки.".into());
                 measure(sh, st);
             } else {
@@ -88,18 +113,95 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         st.waiting = None;
         st.note = st.note_after.take();
     }
+    // «собирать и прошивать при сохранении»: wait until saving settles (1.5 s)
+    if let Some(src) = sh.st.src_mtime {
+        if st.seen_src.is_none_or(|(s, _)| s != src) {
+            st.seen_src = Some((src, Instant::now()));
+        }
+        let settled = st.seen_src.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1500));
+        if st.auto_flash && sh.st.source_newer && settled && idle && st.after_flash.is_none() && st.auto_done != Some(src) {
+            st.auto_done = Some(src);
+            build_flash(sh, st);
+        }
+        if st.auto_flash && sh.st.source_newer && !settled {
+            ui.ctx().request_repaint_after(Duration::from_millis(300));
+        }
+    }
+    st.source.update(ui.ctx(), sh, None);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         h1(
             ui,
             &p,
             "Правка кода",
-            "изменить число в исходнике прошивки → собрать и прошить → замерить на плате · прошивка остаётся во Flash и работает после сброса и выключения питания",
+            "найти место → открыть в своём редакторе → поправить и сохранить → собрать и прошить отсюда → проверить на плате · прошивка остаётся во Flash после сброса и выключения питания",
         );
         steps(ui, sh, st);
         ui.add_space(8.0);
 
-        card(ui, &p, &format!("Параметры · {}", tunables::file(kind)), |ui| {
+        card(ui, &p, "Редактор", |ui| {
+            ui.set_min_width(ui.available_width());
+            let mut c = sh.cfg.clone();
+            if super::settings::editor_picker(ui, &p, &mut c.editor_kind, &mut c.editor_cmd) {
+                sh.act(Act::SaveCfg(Box::new(c.clone())));
+            }
+            super::settings::editor_status(ui, &p, &c);
+        });
+        ui.add_space(10.0);
+
+        let editor = sh.cfg.editor_launcher().map_or("редакторе".to_string(), |e| e.kind.label().to_string());
+        card(ui, &p, "1 · Найти место и открыть в редакторе", |ui| {
+            ui.set_min_width(ui.available_width());
+            hint(
+                ui,
+                &p,
+                &format!("Слева — файлы проекта и функции (⌘P — файл, ⌘⇧O — функция). Щёлкните строку и нажмите «Править в {editor}» или дважды щёлкните строку: файл откроется в редакторе на этой строке. Правьте и сохраняйте там."),
+            );
+            ui.add_space(4.0);
+            super::sources::show(ui, sh, &mut st.source);
+        });
+        ui.add_space(10.0);
+
+        card(ui, &p, "2 · Собрать и прошить", |ui| {
+            ui.set_min_width(ui.available_width());
+            if sh.st.source_newer {
+                ui.label(RichText::new("Вы сохранили изменения: исходники новее прошивки на плате.").strong().color(p.warn));
+            } else {
+                hint(ui, &p, "Исходники не менялись после последней сборки.");
+            }
+            if !st.changed.is_empty() {
+                let more = st.changed.len().saturating_sub(6);
+                let list = st.changed.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+                hint(ui, &p, &format!("Изменено относительно git: {list}{}", if more > 0 { format!(" и ещё {more}") } else { String::new() }));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled_ui(idle, |ui| primary(ui, &p, "Собрать и прошить")).inner.clicked() {
+                    build_flash(sh, st);
+                }
+                if ui.checkbox(&mut st.auto_flash, "собирать и прошивать сам, когда я сохраняю файл").changed() && st.auto_flash {
+                    // only saves from now on, not edits made before the box was ticked
+                    st.auto_done = sh.st.src_mtime;
+                }
+            });
+            hint(ui, &p, &format!("Вариант «{}»: {}", kind.short(), sh.cfg.build_cmd));
+            if let Some(job) = &sh.st.job {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(job);
+                });
+            } else if let Some(ok) = sh.st.job_ok {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(if ok { "Последняя операция прошла успешно" } else { "Ошибка последней операции" }).color(if ok { p.ok } else { p.err }));
+                    if ui.small_button("Вывод сборки").clicked() {
+                        sh.act(Act::Go(View::Overview));
+                    }
+                });
+            }
+            super::fresh::flash_status(ui, sh);
+        });
+        ui.add_space(10.0);
+
+        card(ui, &p, &format!("Быстрые параметры · {}", tunables::file(kind)), |ui| {
             ui.set_min_width(ui.available_width());
             hint(ui, &p, &format!("Проект {} · вариант «{}». Студия меняет только число в строке с пометкой `// studio:`.", sh.cfg.project_dir, kind.short()));
             if let Some(e) = &st.error {
@@ -118,7 +220,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         });
 
         ui.add_space(10.0);
-        card(ui, &p, "Проверка на плате (PC13 по SWD)", |ui| {
+        card(ui, &p, "3 · Проверка на плате: мигание PC13 по SWD", |ui| {
             ui.set_min_width(ui.available_width());
             hint(ui, &p, "Студия читает регистр GPIOC→ODR несколько секунд, не останавливая программу, и считает время между переключениями светодиода.");
             ui.horizontal_wrapped(|ui| {
@@ -158,7 +260,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
 
 fn steps(ui: &mut egui::Ui, sh: &Shared, st: &St) {
     let p = sh.pal;
-    let changed_file = st.items.iter().any(|t| st.committed.get(&t.name).is_some_and(|c| *c != t.value));
+    let edited = sh.st.source_newer || !st.changed.is_empty();
     let flashed_fresh = sh.st.flash_check.as_ref().is_some_and(|c| c.same) && !super::fresh::sources_newer(sh);
     let measured = sh.st.blink.as_ref().is_some_and(|b| b.toggle_ms.is_some());
     let item = |ui: &mut egui::Ui, n: &str, text: &str, done: bool| {
@@ -166,13 +268,13 @@ fn steps(ui: &mut egui::Ui, sh: &Shared, st: &St) {
         ui.label(RichText::new(format!("{} {n} {text}", if done { "✓" } else { "○" })).color(c));
     };
     ui.horizontal_wrapped(|ui| {
-        item(ui, "1", "Изменить число", changed_file);
+        item(ui, "1", "Поправить в редакторе и сохранить", edited);
         ui.label(RichText::new("→").color(p.muted));
         item(ui, "2", "Собрать и прошить", flashed_fresh);
         ui.label(RichText::new("→").color(p.muted));
-        item(ui, "3", "Замерить на плате", measured);
+        item(ui, "3", "Проверить на плате", measured);
         ui.label(RichText::new("→").color(p.muted));
-        item(ui, "4", "Закоммитить в git", false);
+        item(ui, "4", "Закоммитить в git", edited && st.changed.is_empty());
     });
 }
 
@@ -215,8 +317,7 @@ fn param(ui: &mut egui::Ui, sh: &Shared, st: &mut St, t: &Tunable, dir: &Path, k
             }
         };
         if ui.add_enabled_ui(idle, |ui| primary(ui, &p, "Сохранить, собрать и прошить")).inner.clicked() && (!dirty || save(st)) {
-            sh.job(Job::BuildFlash(sh.cfg.clone()));
-            st.after_flash = Some(0);
+            build_flash(sh, st);
         }
         if ui.add_enabled(idle && dirty, egui::Button::new("Только сохранить в код")).clicked() {
             save(st);
@@ -227,13 +328,10 @@ fn param(ui: &mut egui::Ui, sh: &Shared, st: &mut St, t: &Tunable, dir: &Path, k
             }
         }
         if ui.button("Открыть в редакторе").clicked() {
-            match sh.cfg.editor_launcher() {
-                Some(exe) => {
-                    let path = dir.join(tunables::file(kind));
-                    let path = crate::core::config::display_path(&path.to_string_lossy()).into_owned();
-                    sh.job(Job::Edit(exe, format!("{path}:{}", t.line)));
-                }
-                None => sh.act(Act::Go(View::Settings)),
+            if let Some(e) = sh.cfg.editor_launcher() {
+                let path = dir.join(tunables::file(kind));
+                let path = crate::core::config::display_path(&path.to_string_lossy()).into_owned();
+                sh.job(Job::Edit(e, path, t.line as u32));
             }
         }
     });

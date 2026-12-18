@@ -5,6 +5,7 @@ pub mod boards;
 pub mod boot;
 pub mod config;
 pub mod debug;
+pub mod editor;
 pub mod elf;
 pub mod faults;
 pub mod layout;

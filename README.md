@@ -1,6 +1,6 @@
 # Pill Studio — primGPT для Blue Pill и Black Pill
 
-![Версия 0.8.0](https://img.shields.io/badge/версия-0.8.0-4f46e5?style=flat-square)
+![Версия 0.9.0](https://img.shields.io/badge/версия-0.9.0-4f46e5?style=flat-square)
 
 Прошивка **primGPT** (FreeRTOS, суперцикл или Rust + Embassy) и отладочная студия **Pill Studio** для двух плат:
 

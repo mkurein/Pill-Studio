@@ -296,6 +296,7 @@ impl App {
                 }
                 self.worker.send(*j)
             }
+            Act::Go(View::FirmwarePilot) if !self.sh.cfg.trust_enabled => {}
             Act::Go(v) if !v.requires_primgpt() || self.sh.primgpt() => self.sh.view = v,
             Act::Go(_) => {},
             Act::Toast(t, s) => self.toast(t, s),
@@ -498,6 +499,9 @@ impl App {
                     }
                 };
                 for e in NAV {
+                    if e.0 == View::FirmwarePilot && !sh.cfg.trust_enabled {
+                        continue;
+                    }
                     item(ui, e);
                 }
                 ui.add_space(8.0);
@@ -597,6 +601,7 @@ impl eframe::App for App {
                 match sh.view {
                     View::Overview => views::overview::show(ui, sh, &mut vs.overview),
                     View::Tune => views::tune::show(ui, sh, &mut vs.tune),
+                    View::FirmwarePilot if !sh.cfg.trust_enabled => views::overview::show(ui, sh, &mut vs.overview),
                     View::FirmwarePilot => {
                         let target = crate::firmware_pilot::Target {
                             board: (sh.cfg.board == boards::cur().id

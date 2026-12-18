@@ -102,8 +102,13 @@ pub struct Config {
     pub dark: bool,
     /// On every stop of the core, open its source line in the editor (`cursor -g file:line`).
     pub editor_follow: bool,
-    /// Editor CLI: "cursor", "code" or a full path. Empty = find Cursor.
+    /// Which editor opens a source line (Zed, VS Code, Cursor, TextEdit/Notepad, own command).
+    pub editor_kind: super::editor::EditorKind,
+    /// Own editor command for `EditorKind::Custom`: `prog {file}:{line}`; an older
+    /// config holds a bare "cursor", "code" or a path here.
     pub editor_cmd: String,
+    /// «Подлинность ПО»: signed packages screen and its line on «Обзор».
+    pub trust_enabled: bool,
     /// Projects used recently, newest first.
     pub recent: Vec<Recent>,
     /// Overrides by project folder, independent of the hardware profile.
@@ -126,7 +131,9 @@ impl Default for Config {
             poll_ms: 1000,
             dark: true,
             editor_follow: false,
+            editor_kind: Default::default(),
             editor_cmd: String::new(),
+            trust_enabled: true,
             recent: vec![],
             projects: BTreeMap::new(),
             history: vec![],
@@ -150,7 +157,9 @@ impl Config {
     }
 
     pub fn elf_override(&self) -> Option<PathBuf> {
-        let path = &self.projects.get(&self.project_dir)?.elf;
+        let saved = self.projects.get(&self.project_dir).map(|o| o.elf.clone()).unwrap_or_default();
+        // no ELF chosen for this folder: the one the build command makes (build/superloop/…)
+        let path = if saved.is_empty() { self.kind_build(self.build_kind()).1 } else { saved };
         (!path.is_empty()).then(|| Path::new(&self.project_dir).join(path))
     }
 
@@ -281,17 +290,13 @@ impl Config {
         }
     }
 
-    /// Editor CLI to call on a stop, or `None` when following is off or no editor is found.
-    pub fn editor(&self) -> Option<String> {
+    /// Editor to open on a stop, or `None` when following is off or no editor is found.
+    pub fn editor(&self) -> Option<super::editor::Editor> {
         self.editor_follow.then(|| self.editor_launcher()).flatten()
     }
 
-    pub fn editor_launcher(&self) -> Option<String> {
-        let c = self.editor_cmd.trim();
-        if !c.is_empty() {
-            return Some(c.to_string());
-        }
-        find_cursor()
+    pub fn editor_launcher(&self) -> Option<super::editor::Editor> {
+        super::editor::resolve(self.editor_kind, &self.editor_cmd)
     }
 }
 
@@ -547,10 +552,22 @@ mod tests {
     }
 
     #[test]
+    fn variant_elf_follows_build_command_when_none_is_saved() {
+        let mut c = Config { project_dir: "/p".into(), board: BoardId::BlackPill, build_cmd: "make -j8 VARIANT=superloop".into(), ..Config::default() };
+        let elf = BoardId::BlackPill.profile().elf;
+        assert_eq!(c.elf_override(), Some(PathBuf::from(format!("/p/build/superloop/{elf}"))));
+        c.build_cmd = "make -j8".into();
+        assert_eq!(c.elf_override(), None);
+        c.projects.insert("/p".into(), ProjectOptions { elf: "Debug/x.elf".into(), ..Default::default() });
+        assert_eq!(c.elf_override(), Some(PathBuf::from("/p/Debug/x.elf")));
+    }
+
+    #[test]
     fn editor_follow_defaults_off_and_respects_saved_preference() {
         let saved = |json| serde_json::from_str::<Config>(json).unwrap();
         assert_eq!(saved(r#"{"editor_cmd":"cursor"}"#).editor(), None);
-        assert_eq!(saved(r#"{"editor_cmd":"cursor","editor_follow":true}"#).editor().as_deref(), Some("cursor"));
+        assert_eq!(saved(r#"{"editor_cmd":"cursor","editor_follow":true}"#).editor().map(|e| e.template), Some("cursor".into()));
+        assert!(saved("{}").trust_enabled);
     }
 
     #[test]

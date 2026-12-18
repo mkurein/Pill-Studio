@@ -70,8 +70,8 @@ pub enum Job {
     /// Hardware breakpoint at a Thumb address (bit 0 already cleared).
     SwdBpSet(u32),
     SwdBpClr(u32),
-    /// Editor CLI for "open the stop line" (`None` = off).
-    Editor(Option<String>),
+    /// Editor for "open the stop line" (`None` = off).
+    Editor(Option<crate::core::editor::Editor>),
     ReadDiag,
     ReadWords(Vec<u32>),
     WriteWord(u32, u32),
@@ -83,7 +83,8 @@ pub enum Job {
     /// Build, and flash right after a successful build.
     BuildFlash(Config),
     BuildDebug(Config),
-    Edit(String, String),
+    /// Open file:line in the editor.
+    Edit(crate::core::editor::Editor, String, u32),
     Build(Config),
     Flash(Config),
     HilTest(Config),
@@ -429,7 +430,7 @@ struct Eng {
     toolchain: String,
     out: Inbox,
     /// Cursor / VS Code CLI; on every stop it gets `-g file:line`.
-    editor: Option<String>,
+    editor: Option<crate::core::editor::Editor>,
     /// Last line sent to the editor, so a repeated stop does not steal focus again.
     last_jump: Option<(String, u32)>,
     /// PC of the last stop the studio has shown. A new PC while halted = someone
@@ -738,16 +739,17 @@ impl Eng {
         if self.last_jump.as_ref() == Some(&key) {
             return;
         }
-        if self.open_line(exe, format!("{}:{}", key.0, key.1)) {
+        if self.open_line(exe, &key.0, key.1) {
             self.last_jump = Some(key);
         } else {
             self.editor = None;
         }
     }
 
-    fn open_line(&mut self, exe: String, location: String) -> bool {
-        let mut c = Command::new(&exe);
-        c.arg("-g").arg(location);
+    fn open_line(&mut self, editor: crate::core::editor::Editor, file: &str, line: u32) -> bool {
+        let (exe, args) = editor.command(file, line);
+        let mut c = Command::new(config::find_tool(&exe));
+        c.args(&args);
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -2165,8 +2167,8 @@ impl Eng {
                 self.toolchain = cfg.toolchain_dir.clone();
                 self.spawn_bg("Сборка", c, true);
             }
-            Job::Edit(exe, location) => {
-                self.open_line(exe, location);
+            Job::Edit(editor, file, line) => {
+                self.open_line(editor, &file, line);
             }
             Job::BuildDebug(cfg) => self.build_flash(cfg, true),
             Job::BuildFlash(cfg) => self.build_flash(cfg, false),

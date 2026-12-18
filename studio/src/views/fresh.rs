@@ -32,6 +32,9 @@ pub fn flash_status(ui: &mut egui::Ui, sh: &Shared) {
 pub fn signed_status(ui: &mut egui::Ui, sh: &Shared) {
     use crate::fwtrust::OnBoard;
     let p = sh.pal;
+    if !sh.cfg.trust_enabled {
+        return;
+    }
     let Some(c) = &sh.st.signed_check else { return };
     let (text, color) = match &c.on_board {
         OnBoard::Genuine { .. } => ("✔ На плате подлинное подписанное ПО".to_string(), p.ok),

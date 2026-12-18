@@ -440,12 +440,18 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
             None => path,
         };
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Править в редакторе").on_hover_text("Cursor или редактор из настроек").clicked() {
-                if let Some(exe) = sh.cfg.editor_launcher() {
+            let editor = sh.cfg.editor_launcher();
+            let name = editor.as_ref().map_or("редакторе", |e| e.kind.label());
+            if ui
+                .small_button(format!("Править в {name}"))
+                .on_hover_text("Открыть эту строку в редакторе (выбор — «Правка кода» или «Настройки»). Двойной щелчок по строке — то же.")
+                .clicked()
+            {
+                if let Some(e) = editor {
                     let path = crate::core::config::display_path(&tab.path.to_string_lossy()).into_owned();
-                    sh.job(crate::worker::Job::Edit(exe, format!("{path}:{}", tab.line.unwrap_or(1))));
+                    sh.job(crate::worker::Job::Edit(e, path, tab.line.unwrap_or(1)));
                 } else {
-                    st.status = Some("Укажите команду редактора в настройках".into());
+                    st.status = Some("Редактор не найден: выберите его в «Правке кода» или в «Настройках»".into());
                 }
             }
             ui.label(RichText::new(label).monospace().small().color(p.muted));
@@ -476,13 +482,20 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                 } else {
                     (" ", p.fg2)
                 };
-                if ui.add(
+                let r = ui.add(
                     egui::Label::new(RichText::new(format!("{mark}{line:5}  {}", rows[i])).monospace().color(color))
                         .extend().sense(egui::Sense::click()),
-                ).clicked() {
+                );
+                if r.clicked() || r.double_clicked() {
                     tab.line = Some(line);
                     st.address = None;
                     st.following = false;
+                }
+                if r.double_clicked() {
+                    if let Some(e) = sh.cfg.editor_launcher() {
+                        let path = crate::core::config::display_path(&tab.path.to_string_lossy()).into_owned();
+                        sh.job(crate::worker::Job::Edit(e, path, line));
+                    }
                 }
             }
         });

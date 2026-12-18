@@ -5,6 +5,7 @@ use crate::core::boards::{self, BoardId};
 use crate::core::config::Config;
 use crate::core::openocd::OcdConfig;
 use crate::widgets::*;
+use crate::core::editor::EditorKind;
 use eframe::egui::{self, RichText};
 
 #[derive(Default)]
@@ -85,7 +86,12 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             }
         });
         ui.add_space(8.0);
-        card(ui, &p, "Отладка вместе с Cursor", |ui| {
+        card(ui, &p, "Дополнительные экраны", |ui| {
+            ui.checkbox(&mut d.trust_enabled, "«Подлинность ПО» — подписанные пакеты, прошивка и сверка по подписи");
+            hint(ui, &p, "Нужна, когда прошиваете выпущенные подписанные пакеты. Для обычной разработки её можно выключить: пропадут экран и строка о подписи на «Обзоре».");
+        });
+        ui.add_space(8.0);
+        card(ui, &p, "Отладка и редактор", |ui| {
             egui::Grid::new("set_cursor").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("GDB-порт OpenOCD");
                 ui.horizontal(|ui| {
@@ -97,14 +103,10 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 ui.checkbox(&mut d.editor_follow, "при останове открывать строку исходника в редакторе");
                 ui.end_row();
                 ui.label("Редактор");
-                ui.add(egui::TextEdit::singleline(&mut d.editor_cmd).hint_text("пусто = Cursor; можно code или полный путь").desired_width(520.0));
+                editor_picker(ui, &p, &mut d.editor_kind, &mut d.editor_cmd);
                 ui.end_row();
             });
-            let found = if d.editor_cmd.trim().is_empty() { crate::core::config::find_cursor() } else { Some(d.editor_cmd.trim().to_string()) };
-            match found {
-                Some(f) => hint(ui, &p, &format!("Команда: {f} -g файл:строка")),
-                None => hint(ui, &p, "Cursor не найден: укажите путь к его команде cursor (в Cursor: Shell Command → Install 'cursor' command)."),
-            }
+            editor_status(ui, &p, d);
             hint(
                 ui,
                 &p,
@@ -182,6 +184,41 @@ fn split_args(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// Editor choice: the known editors and an own command. Shared with «Правка кода».
+pub fn editor_picker(ui: &mut egui::Ui, p: &crate::theme::Pal, kind: &mut EditorKind, cmd: &mut String) -> bool {
+    let before = (*kind, cmd.clone());
+    ui.vertical(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            for k in EditorKind::ALL {
+                let found = matches!(k, EditorKind::Auto | EditorKind::Custom | EditorKind::System) || crate::core::editor::find(k).is_some();
+                let text = if found { k.label().to_string() } else { format!("{} (нет)", k.label()) };
+                if ui.selectable_label(*kind == k, text).clicked() {
+                    *kind = k;
+                    if k == EditorKind::Auto {
+                        cmd.clear();
+                    }
+                }
+            }
+        });
+        if *kind == EditorKind::Custom {
+            ui.add(egui::TextEdit::singleline(cmd).hint_text("например: subl {file}:{line}  или  \"C:\\Program Files\\Notepad++\\notepad++.exe\" -n{line} {file}").desired_width(520.0));
+            ui.label(RichText::new("{file} — путь к файлу, {line} — номер строки").small().color(p.muted));
+        }
+    });
+    before != (*kind, cmd.clone())
+}
+
+pub fn editor_status(ui: &mut egui::Ui, p: &crate::theme::Pal, c: &crate::core::config::Config) {
+    match c.editor_launcher() {
+        Some(e) => {
+            let (exe, args) = e.command("файл", 12);
+            let line = if e.jumps_to_line() { "" } else { " · на строку не переходит" };
+            hint(ui, p, &format!("{}: {} {}{}", e.kind.label(), exe, args.join(" "), line));
+        }
+        None => hint(ui, p, "Редактор не найден: выберите другой или «Своя команда»."),
+    }
 }
 
 #[cfg(test)]

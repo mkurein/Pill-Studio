@@ -100,3 +100,5 @@ Blue Pill и H743 на железе не проверялись (только т
 ```sh
 F411_SIGNED_PACKAGE=<пакет> F411_SIGNED_PUBLIC=<ключ.sec1> cargo test --manifest-path studio/Cargo.toml -- --ignored signed_package_on_black_pill
 ```
+
+Во вкладке «Подлинность ПО» есть кнопка **«❓ Справка»**: технология подписи, почему сделано именно так, от чего защищает и от чего нет. Текст — `help_body` в общем `trust_view.rs`.

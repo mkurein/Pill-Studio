@@ -140,6 +140,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut St, cx: Ctx) {
             },
         );
 
+        trust_view::help_button(ui, &p);
+        ui.add_space(6.0);
         // 1. Крупный итог
         trust_view::package_banner(ui, &p, state.result.as_ref());
         if let Some(c) = on_board {
@@ -267,6 +269,9 @@ pub fn preview(seed_package: Option<String>, seed_key: Option<String>) -> eframe
                 *frames += 1;
                 if *frames == 2 {
                     self.0.verify();
+                    if std::env::var_os("APP_SHOTS_HELP").is_some() {
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("fwtrust_help_open"), true));
+                    }
                 }
                 let shot = ctx.input(|i| i.raw.events.iter().find_map(|e| match e {
                     egui::Event::Screenshot { image, .. } => Some(image.clone()),

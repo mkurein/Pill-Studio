@@ -88,3 +88,15 @@ python tools/sign_fw_package.py --target h743 --variant rust-async --version 0.1
 | Secure Boot, аттестация | — | Не реализованы: на F103/F411 нет аппаратного корня доверия |
 
 Одноразовые ключи пилота — **не выпускные**. Набор доверенных ключей хранить отдельно от пакетов, закрытый ключ — только на отдельном подписчике, не в Git, прошивке, Studio или логах CI.
+
+## Проверено на железе (18.12.2026, Black Pill F411CEU6)
+
+Аппаратный тест `signed_package_on_black_pill` (в `studio/src/worker.rs`, по умолчанию пропускается):
+до записи сверка показала «на плате другое ПО» с `0x08000004`; «Прошить проверенный пакет» записал
+18972 Б суперцикла F411 и сверка дала «на плате подлинное ПО»; образ с одним изменённым байтом дал
+«другое ПО» ровно по его адресу. Затем `HIL_VARIANT=superloop hil.py test --no-flash`: PASS 45/45.
+Blue Pill и H743 на железе не проверялись (только тесты и CLI).
+
+```sh
+F411_SIGNED_PACKAGE=<пакет> F411_SIGNED_PUBLIC=<ключ.sec1> cargo test --manifest-path studio/Cargo.toml -- --ignored signed_package_on_black_pill
+```

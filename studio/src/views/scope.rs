@@ -120,9 +120,20 @@ fn fires(trigger: Trigger, prev: &Status, s: &Status, first: Option<Get>, level:
     }
 }
 
+/// Display name of a channel. Without FreeRTOS (superloop, Embassy) there is
+/// no defaultTask: the field carries the free main stack (MSP).
+fn name(c: &(&str, &'static str, &str, Get, bool), bare: Option<bool>) -> &'static str {
+    match (c.0, bare) {
+        ("stack_default", Some(true)) => "стек MSP свободно",
+        ("stack_default", Some(false)) => "стек defaultTask свободно",
+        _ => c.1,
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     let p = sh.pal;
-    let sl = sh.st.fw_kind().is_some_and(FwKind::bare);
+    let kind = sh.st.fw_kind().map(FwKind::bare);
+    let sl = kind == Some(true);
     let has_nor = crate::core::boards::cur().spi_mem.is_some();
     let visible = |c: &(&str, &str, &str, Get, bool)| !(sl && c.4) && (has_nor || c.0 != "fram_fail");
     h1(ui, &p, "Осциллограф", "поля STATUS во времени · общая ось времени, свой масштаб у каждого канала · частота = период опроса");
@@ -261,9 +272,17 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             if !visible(c) {
                 continue;
             }
-            ui.checkbox(&mut st.on[i], c.1);
+            ui.checkbox(&mut st.on[i], name(c, kind));
         }
     });
+
+    if sh.st.swd_state == "halted" && sh.st.polling {
+        ui.label(
+            RichText::new("Ядро остановлено отладчиком: опрос STATUS на паузе, история сохранена. Продолжите выполнение на «SWD-отладке».")
+                .small()
+                .color(p.warn),
+        );
+    }
 
     if sh.samples.is_empty() {
         ui.add_space(16.0);
@@ -283,7 +302,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             let pts: PlotPoints = sh.samples.iter().filter(|x| x.t >= t0 && x.t <= t1).map(|x| [x.t - t1, (c.3)(&x.st)]).collect::<Vec<_>>().into();
             let last = sh.samples.iter().rev().find(|x| x.t <= t1).map(|x| (c.3)(&x.st)).unwrap_or(0.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(c.1).strong());
+                ui.label(RichText::new(name(c, kind)).strong());
                 ui.label(RichText::new(format!("{last} {}", c.2)).monospace().color(p.accent));
             });
             Plot::new(c.0)
@@ -294,7 +313,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 .include_x(-st.window_s)
                 .include_x(0.0)
                 .x_axis_label("с")
-                .show(ui, |pu| pu.line(Line::new(c.1, pts).color(p.accent)));
+                .show(ui, |pu| pu.line(Line::new(name(c, kind), pts).color(p.accent)));
             ui.add_space(4.0);
         }
     });
@@ -312,6 +331,15 @@ mod tests {
 
     fn s(up: u32, crc: u32) -> Status {
         Status { uptime_ms: up, rx_crc_err: crc, ..Default::default() }
+    }
+
+    #[test]
+    fn stack_channel_is_named_by_firmware_kind() {
+        let c = CHANNELS.iter().find(|c| c.0 == "stack_default").unwrap();
+        assert_eq!(name(c, Some(true)), "стек MSP свободно");
+        assert_eq!(name(c, Some(false)), "стек defaultTask свободно");
+        assert_eq!(name(c, None), c.1);
+        assert_eq!(name(&CHANNELS[0], Some(true)), CHANNELS[0].1);
     }
 
     #[test]

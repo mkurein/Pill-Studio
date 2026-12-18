@@ -349,6 +349,43 @@ struct BgJob {
     git: String,
     /// "Собрать и прошить": flash with this config after a good build.
     then_flash: Option<Deployment>,
+    /// "Автотест hil.py": the connections it borrowed, reopened when it ends.
+    restore: Option<Restore>,
+}
+
+/// Real connections the autotest closed so that hil.py could use them.
+#[derive(Default)]
+struct Restore {
+    proto: Option<String>,
+    log: Option<String>,
+    swd: Option<OcdConfig>,
+}
+
+/// Python for hil.py: the project's .venv, else the first python3 that can
+/// import pyserial (Homebrew and python.org installs differ on a Mac).
+fn hil_python(cfg: &Config) -> Option<String> {
+    let venv = cfg.python();
+    let mut tries = vec![venv.to_string_lossy().into_owned()];
+    if cfg!(target_os = "macos") {
+        tries.extend(["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].map(String::from));
+    }
+    tries.push(if cfg!(windows) { "python".into() } else { "python3".into() });
+    tries.into_iter().find(|py| {
+        let mut c = Command::new(py);
+        c.args(["-c", "import serial"]).stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c.status().is_ok_and(|s| s.success())
+    })
+}
+
+/// A serial port name that the OS does not list now (an unplugged adapter or a
+/// port saved on another machine) is not passed to hil.py.
+fn port_listed(name: &str) -> bool {
+    !name.is_empty() && crate::core::link::list_ports().iter().any(|p| p.name == name)
 }
 
 struct Deployment {
@@ -465,6 +502,16 @@ impl Worker {
         }
     }
 
+    /// On quit: stop OpenOCD so it does not outlive the studio and keep the
+    /// ST-Link busy. Waits a little for the I/O thread, never forever.
+    pub fn shutdown(&self) {
+        self.send(Job::SwdClose);
+        let t = Instant::now();
+        while self.busy() && t.elapsed() < Duration::from_millis(1500) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.load(Ordering::SeqCst) > 0
     }
@@ -547,7 +594,9 @@ impl Eng {
         // STATUS polling
         if !self.robust_q.is_empty() {
             self.robust_step();
-        } else if self.st.polling && self.proto.is_some() && self.last_poll.elapsed() >= Duration::from_millis(self.st.poll_ms) {
+        } else if self.st.polling && self.proto.is_some() && !self.core_halted_by_debugger()
+            && self.last_poll.elapsed() >= Duration::from_millis(self.st.poll_ms)
+        {
             self.last_poll = Instant::now();
             let reply = self.transact(vec![CMD_STATUS], false, true);
             // A silent/unresponsive board can leave the OS COM handle open.
@@ -604,13 +653,16 @@ impl Eng {
                     secs: bg.started.elapsed().as_secs_f32(),
                     git: bg.git.clone(),
                 };
-                let then = self.bg.take().and_then(|b| b.then_flash);
+                let (then, restore) = self.bg.take().map(|b| (b.then_flash, b.restore)).unwrap_or_default();
                 self.out.runs.push(run);
                 self.st.job = None;
                 self.st.job_ok = Some(ok);
                 self.toast(if ok { Tone::Ok } else { Tone::Err }, format!("{}: {}", name, if ok { "успешно" } else { "ошибка" }));
                 let loaded = reload && ok && self.reload_elf(true);
                 self.last_watch = Instant::now() - Duration::from_secs(10);
+                if let Some(r) = restore {
+                    self.reopen(r);
+                }
                 if let (true, Some(Deployment { cfg, debug, source })) = (ok, then) {
                     let latest = newest_source(&self.project);
                     if !loaded || latest != source || self.elf_stamp < latest {
@@ -1473,7 +1525,32 @@ impl Eng {
                 self.st.job = Some(name.to_string());
                 self.st.job_ok = None;
                 let git = git_state(&self.project);
-                self.bg = Some(BgJob { name: name.to_string(), out, done, reload_elf, started: Instant::now(), git, then_flash: None });
+                self.bg = Some(BgJob { name: name.to_string(), out, done, reload_elf, started: Instant::now(), git, then_flash: None, restore: None });
+            }
+        }
+    }
+
+    /// A core stopped over SWD cannot answer STATUS. Polling then would only
+    /// time out and wipe the oscilloscope history, so it waits for the resume.
+    fn core_halted_by_debugger(&self) -> bool {
+        matches!(self.swd, Some(Swd::Real(_))) && self.st.swd_state == "halted"
+    }
+
+    /// Reopen what the autotest borrowed: ST-Link first, then the UARTs.
+    fn reopen(&mut self, r: Restore) {
+        if let Some(ocd) = r.swd {
+            if self.swd.is_none() {
+                self.run(Job::SwdOpen(ocd));
+            }
+        }
+        if let Some(port) = r.proto {
+            if self.proto.is_none() {
+                self.run(Job::ProtoOpen(port));
+            }
+        }
+        if let Some(port) = r.log {
+            if self.log.is_none() {
+                self.run(Job::LogOpen(port));
             }
         }
     }
@@ -2035,7 +2112,16 @@ impl Eng {
             Job::FlashSigned(img) => self.flash_signed(img, true),
             Job::VerifySigned(img) => self.flash_signed(img, false),
             Job::HilTest(cfg) => {
-                // hil.py needs the ports and the ST-Link for itself
+                if self.bg.is_some() {
+                    self.toast(Tone::Warn, "Дождитесь окончания текущей операции");
+                    return;
+                }
+                // hil.py needs the ports and the ST-Link for itself; give them back afterwards
+                let restore = Restore {
+                    proto: matches!(self.proto, Some(Proto::Serial(_))).then(|| self.st.proto.clone()).flatten(),
+                    log: matches!(self.log, Some(LogSrc::Serial(..))).then(|| self.st.log.clone()).flatten(),
+                    swd: matches!(self.swd, Some(Swd::Real(_))).then(|| cfg.ocd.clone()),
+                };
                 self.close_proto();
                 self.st.diag = None;
                 self.log = None;
@@ -2043,13 +2129,24 @@ impl Eng {
                 self.st.signed_check = None;
                 self.st.log = None;
                 self.st.swd = None;
-                let py = cfg.python();
-                let mut c = Command::new(if py.exists() { py.to_string_lossy().to_string() } else { "python3".into() });
+                let Some(py) = hil_python(&cfg) else {
+                    self.st.job_ok = Some(false);
+                    self.toast(Tone::Err, "Автотест: нет Python с pyserial. Создайте .venv в проекте или выполните: python3 -m pip install pyserial");
+                    self.reopen(restore);
+                    return;
+                };
+                let mut c = Command::new(py);
                 c.arg("tools/hil.py").arg("test").current_dir(&cfg.project_dir);
+                // test the variant selected on «Обзор», not hil.py's default FreeRTOS
+                c.env("HIL_VARIANT", match cfg.build_kind() {
+                    crate::core::FwKind::Rtos => "rtos",
+                    crate::core::FwKind::Superloop => "superloop",
+                    crate::core::FwKind::Embassy => "embassy",
+                });
                 if !cfg.proto_port.is_empty() {
                     c.env("HIL_PROTO_PORT", &cfg.proto_port);
                 }
-                if !cfg.log_port.is_empty() {
+                if port_listed(&cfg.log_port) {
                     c.env("HIL_LOG_PORT", &cfg.log_port);
                 }
                 let path = std::env::var("PATH").unwrap_or_default();
@@ -2057,6 +2154,10 @@ impl Eng {
                 c.env("PATH", format!("{}{}{}", extra, if cfg!(windows) { ";" } else { ":" }, path));
                 self.toast(Tone::Info, "Порты и ST-Link освобождены для автотеста hil.py");
                 self.spawn_bg("Автотест hil.py", c, true);
+                match self.bg.as_mut() {
+                    Some(bg) => bg.restore = Some(restore),
+                    None => self.reopen(restore),
+                }
             }
             Job::SimStop => {
                 let mut stopped = false;

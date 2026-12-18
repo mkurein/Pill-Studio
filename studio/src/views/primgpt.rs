@@ -2,6 +2,7 @@
 
 use crate::app::{Act, Shared, View};
 use crate::core::proto::{self, *};
+use crate::core::FwKind;
 use crate::fmt;
 use crate::widgets::*;
 use crate::worker::Job;
@@ -33,12 +34,20 @@ fn port_combo(ui: &mut egui::Ui, sh: &Shared, id: &str, sel: &mut String) {
 
 pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
     let p = sh.pal;
-    if st.proto_port.is_empty() {
+    // A saved port is offered only while the OS lists it: an unplugged adapter
+    // stays unselected (with a hint) instead of failing on «Подключить».
+    let listed = |name: &str| sh.ports.iter().any(|x| x.name == name);
+    if st.proto_port.is_empty() && listed(&sh.cfg.proto_port) {
         st.proto_port = sh.cfg.proto_port.clone();
     }
-    if st.log_port.is_empty() {
+    if st.log_port.is_empty() && listed(&sh.cfg.log_port) {
         st.log_port = sh.cfg.log_port.clone();
     }
+    let missing = |saved: &str, sel: &str| {
+        (!saved.is_empty() && sel.is_empty() && !listed(saved)).then(|| format!("сохранённый порт {saved} сейчас не найден — подключите адаптер и нажмите ⟳"))
+    };
+    let proto_missing = missing(&sh.cfg.proto_port, &st.proto_port);
+    let log_missing = missing(&sh.cfg.log_port, &st.log_port);
     egui::ScrollArea::vertical().show(ui, |ui| {
         h1(
             ui,
@@ -69,6 +78,9 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             card(&mut cols[0], &p, "UART1 — протокол команд", |ui| {
                 hint(ui, &p, "PA9 (TX) → RX адаптера, PA10 (RX) ← TX адаптера, GND общий. 38400 8N1.");
                 ui.horizontal(|ui| port_combo(ui, sh, "proto_port", &mut st.proto_port));
+                if let Some(m) = &proto_missing {
+                    hint(ui, &p, m);
+                }
                 ui.horizontal(|ui| {
                     if sh.uart_ok() {
                         if ui.button("Отключить").clicked() {
@@ -94,6 +106,9 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             card(&mut cols[1], &p, &format!("{} — текстовый лог", b.log_uart.replace("USART", "UART")), |ui| {
                 hint(ui, &p, &format!("{} (TX) → RX второго адаптера, GND общий. 115200. Только передача.", b.log_tx));
                 ui.horizontal(|ui| port_combo(ui, sh, "log_port", &mut st.log_port));
+                if let Some(m) = &log_missing {
+                    hint(ui, &p, m);
+                }
                 ui.horizontal(|ui| {
                     if sh.st.log.is_some() {
                         if ui.button("Отключить").clicked() {
@@ -145,7 +160,10 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                             kv(ui, &p, "Аптайм", fmt::uptime(s.uptime_ms));
                             kv(ui, &p, "Загрузок с подачи питания", s.boot_count.to_string());
                             kv(ui, &p, "Причина сброса", proto::reset_cause_ru(s.reset_cause));
-                            kv(ui, &p, "Куча FreeRTOS свободно / минимум", format!("{} / {}", fmt::bytes(s.heap_free), fmt::bytes(s.heap_min)));
+                            // superloop and Embassy have no FreeRTOS heap: the fields are zero
+                            if !sh.st.fw_kind().is_some_and(FwKind::bare) {
+                                kv(ui, &p, "Куча FreeRTOS свободно / минимум", format!("{} / {}", fmt::bytes(s.heap_free), fmt::bytes(s.heap_min)));
+                            }
                             kv(ui, &p, "Кадров принято / ошибок CRC", format!("{} / {}", s.rx_frames, s.rx_crc_err));
                             kv(ui, &p, "Ошибок UART / потерь очереди", format!("{} / {}", s.uart_err, s.queue_full));
                             kv(
@@ -207,7 +225,6 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                         }
                     }
                     ui.horizontal_wrapped(|ui| {
-                        use crate::core::FwKind;
                         ui.label("виртуальная плата играет сборку:").on_hover_text(
                             "Смена — как перепрошивка, плата перезагрузится. Суперцикл: задания вместо задач, нет кучи и SysTick. \
                              Embassy: async-задачи на Rust, нет кучи, SysTick и тика HAL.",

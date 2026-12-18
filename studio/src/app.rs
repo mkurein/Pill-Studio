@@ -658,5 +658,6 @@ impl eframe::App for App {
         if self.shots.is_none() {
             self.sh.cfg.save();
         }
+        self.worker.shutdown();
     }
 }

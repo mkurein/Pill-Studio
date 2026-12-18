@@ -77,7 +77,7 @@ pub fn describe_request(body: &[u8]) -> String {
     match (body.first().copied(), arg) {
         (None, _) => "пустой кадр".into(),
         (Some(CMD_PING), _) => "PING — версия прошивки".into(),
-        (Some(CMD_STATUS), _) => "STATUS — состояние RTOS".into(),
+        (Some(CMD_STATUS), _) => "STATUS — состояние платы".into(),
         (Some(CMD_TASKS), _) => "TASKS — задачи FreeRTOS".into(),
         (Some(CMD_STATS), _) => "STATS — прерывания и главный стек".into(),
         (Some(CMD_RESET), _) => "RESET — программный сброс".into(),

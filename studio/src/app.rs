@@ -43,7 +43,7 @@ impl View {
 /// (view, icon, title, hint). Everyday screens, always visible (as in H7 Studio).
 pub const NAV: &[(View, &str, &str, &str)] = &[
     (View::Overview, "◉", "Обзор", "проект, вариант прошивки, сборка, сверка и подключение ST-Link"),
-    (View::FirmwarePilot, "✓", "Подписанный пакет", "Отдельная проверка подписи и сухой прогон, без записи Flash"),
+    (View::FirmwarePilot, "✓", "Подлинность ПО", "подписанный пакет: подлинное / ошибочное / подделка, прошивка и сверка платы"),
     (View::PrimGpt, "◇", "primGPT", "UART, STATUS, симулятор и автотест"),
     (View::Rtos, "⟳", "Исполнение", "FreeRTOS: задачи, стеки, куча · суперцикл: задания и время прохода"),
     (View::Scope, "∿", "Осциллограф", "счётчики и запасы во времени, событие-триггер, запись и CSV"),
@@ -227,11 +227,6 @@ impl App {
         if let Some(s) = u.state {
             if self.sh.st.telemetry_epoch != s.telemetry_epoch {
                 self.sh.samples.clear();
-            }
-            if self.sh.st.proto != s.proto || self.sh.st.swd != s.swd
-                || self.sh.st.telemetry_epoch != s.telemetry_epoch
-            {
-                self.vs.firmware_pilot.invalidate();
             }
             self.sh.st = s;
         }
@@ -612,7 +607,19 @@ impl eframe::App for App {
                             Some(_) => sh.st.fw.as_deref().filter(|v| !v.trim().is_empty()),
                             None => None,
                         };
-                        views::firmware_pilot::show(ui, &mut vs.firmware_pilot, target, version, sh.busy, false);
+                        let send = |j| sh.job(j);
+                        let link = views::firmware_pilot::Link {
+                            swd_real: views::fresh::real_swd(sh),
+                            check: sh.st.signed_check.as_ref(),
+                            send: &send,
+                        };
+                        views::firmware_pilot::show(ui, &mut vs.firmware_pilot, views::firmware_pilot::Ctx {
+                            pal: p,
+                            target,
+                            device_version: version,
+                            busy: sh.busy,
+                            link: Some(link),
+                        });
                     }
                     View::PrimGpt => views::primgpt::show(ui, sh, &mut vs.primgpt),
                     View::Board => views::board::show(ui, sh, &mut vs.board),

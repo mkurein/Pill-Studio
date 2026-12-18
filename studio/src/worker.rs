@@ -52,6 +52,11 @@ pub enum Job {
     BootTrace(Vec<u32>),
     /// Compare the board's Flash with the loaded ELF.
     VerifyFlash,
+    /// Write the bytes of a verified signed package (no ELF, no path), then read
+    /// the Flash back and compare it with those bytes.
+    FlashSigned(SignedImage),
+    /// Read the Flash back and compare it with a verified signed package.
+    VerifySigned(SignedImage),
     SwdOpen(OcdConfig),
     SwdSim,
     SwdClose,
@@ -168,6 +173,8 @@ pub struct State {
     pub boot_note: String,
     /// Flash of the connected board compared with the loaded ELF.
     pub flash_check: Option<FlashCheck>,
+    /// Flash of the connected board compared with a verified signed package.
+    pub signed_check: Option<SignedCheck>,
     /// Last TASKS reply and the one before it (CPU share = their difference).
     pub tasks: Option<Tasks>,
     pub tasks_prev: Option<Tasks>,
@@ -177,6 +184,26 @@ pub struct State {
     pub stats: Option<(f64, Stats)>,
     pub stats_prev: Option<(f64, Stats)>,
     pub stats_missing: bool,
+}
+
+/// The immutable bytes of a package that passed `fwtrust::verify_package`.
+#[derive(Clone)]
+pub struct SignedImage {
+    pub board: boards::BoardId,
+    pub base: u32,
+    pub image: Arc<[u8]>,
+    /// Which verified package (key, signature, manifest).
+    pub evidence: [u8; 32],
+    pub version: String,
+}
+
+/// Flash of the board compared with a verified signed package.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignedCheck {
+    pub evidence: [u8; 32],
+    pub on_board: crate::fwtrust::OnBoard,
+    /// The check followed «Прошить проверенный пакет».
+    pub wrote: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -551,6 +578,7 @@ impl Eng {
         }
         if dead {
             self.swd = None;
+            self.st.signed_check = None;
             self.st.swd = None;
             self.st.diag = None;
             self.toast(Tone::Err, "OpenOCD завершился — SWD отключён");
@@ -763,6 +791,7 @@ impl Eng {
         self.proto = None;
         self.log = None;
         self.swd = None;
+        self.st.signed_check = None;
         self.profile = cfg.firmware_profile();
         self.project = PathBuf::from(&cfg.project_dir);
         self.elf_override = cfg.elf_override();
@@ -956,6 +985,86 @@ impl Eng {
             }
         }
         self.st.flash_check = Some(FlashCheck { same: at.is_none(), at, bytes, elf_mtime: self.st.elf_mtime });
+        self.repaint = true;
+    }
+
+    /// Read back the signed range of Flash and compare it with the verified bytes.
+    fn signed_readback(&mut self, img: &SignedImage) -> crate::fwtrust::OnBoard {
+        let Some(Swd::Real(o)) = self.swd.as_mut() else {
+            return crate::fwtrust::OnBoard::Unread("ST-Link не подключён".into());
+        };
+        crate::fwtrust::compare_flash(&img.image, img.base, |addr, len| {
+            let words = o.read_words(addr, len.div_ceil(4) as u32)?;
+            Ok(words.iter().flat_map(|w| w.to_le_bytes()).take(len).collect())
+        })
+    }
+
+    /// «Прошить проверенный пакет» (`write`) or «Сверить плату с пакетом».
+    /// Only the in-memory verified bytes are written: the temporary file is
+    /// created here, and the readback is compared with the same memory, so a
+    /// swapped file would show up as «на плате другое ПО».
+    fn flash_signed(&mut self, img: SignedImage, write: bool) {
+        use crate::fwtrust::OnBoard;
+        self.st.job_ok = Some(false);
+        self.st.signed_check = None;
+        if img.board != boards::cur().id {
+            self.toast(Tone::Err, "Плата изменилась после проверки пакета. Проверьте пакет заново.");
+            return;
+        }
+        if !matches!(self.swd, Some(Swd::Real(_))) {
+            self.toast(Tone::Err, "Нужен ST-Link: подключите его в «Обзоре».");
+            return;
+        }
+        if self.st.idcode.and_then(boards::by_idcode) != Some(img.board) {
+            self.toast(Tone::Err, "По SWD отвечает другая плата или чип не опознан: пакет не для неё.");
+            return;
+        }
+        if write {
+            let path = std::env::temp_dir().join(format!(
+                "pill-signed-{}-{}.bin",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+            ));
+            let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, &img.image));
+            if let Err(e) = created {
+                let _ = std::fs::remove_file(&path);
+                self.toast(Tone::Err, format!("Не удалось подготовить образ: {e}"));
+                return;
+            }
+            let file = path.to_string_lossy().replace('\\', "/");
+            let command = if img.board == boards::BoardId::BluePill {
+                format!("program {{{file}}} 0x{:08x} verify; reset halt; resume", img.base)
+            } else {
+                format!("program {{{file}}} 0x{:08x} verify reset", img.base)
+            };
+            self.st.flash_check = None;
+            let r = match self.swd.as_mut() {
+                Some(Swd::Real(o)) => o.eval(&command),
+                _ => Err("SWD не подключён".into()),
+            };
+            let _ = std::fs::remove_file(&path);
+            self.st.job_out = vec![command];
+            match r {
+                Ok(s) => self.st.job_out.extend(s.lines().map(String::from)),
+                Err(e) => {
+                    self.st.job_out.push(e.clone());
+                    self.toast(Tone::Err, format!("Запись подписанного пакета не удалась: {e}"));
+                    self.repaint = true;
+                    return;
+                }
+            }
+        }
+        let on_board = self.signed_readback(&img);
+        let ok = matches!(on_board, OnBoard::Genuine { .. });
+        let (tone, msg) = match &on_board {
+            OnBoard::Genuine { bytes } => (Tone::Ok, format!("На плате подлинное ПО {}: {bytes} Б совпадают с подписанным образом", img.version)),
+            OnBoard::Other { at } => (if write { Tone::Err } else { Tone::Warn }, format!("На плате другое ПО: отличие от подписанного образа с 0x{at:08X}")),
+            OnBoard::Unread(e) => (Tone::Err, format!("Flash не прочитана: {e}")),
+        };
+        self.toast(tone, msg);
+        self.st.job_ok = Some(ok);
+        self.st.signed_check = Some(SignedCheck { evidence: img.evidence, on_board, wrote: write });
         self.repaint = true;
     }
 
@@ -1458,6 +1567,7 @@ impl Eng {
             format!("program {{{path}}} verify reset")
         };
         self.st.flash_check = None;
+        self.st.signed_check = None;
         let r = match self.swd.as_mut() {
             Some(Swd::Real(o)) => o.eval(&command),
             _ => Err("SWD не подключён".into()),
@@ -1663,6 +1773,7 @@ impl Eng {
             Job::SwdOpen(cfg) => {
                 self.st.diag = None;
                 self.swd = None;
+                self.st.signed_check = None;
                 let cfg = cfg.with_target(boards::cur().ocd_target);
                 match OpenOcd::start(&cfg) {
                     Ok(mut o) => {
@@ -1699,6 +1810,7 @@ impl Eng {
                 self.st.diag = None;
                 self.swd = None;
                 self.st.flash_check = None;
+                self.st.signed_check = None;
                 self.st.swd = None;
                 self.st.regs.clear();
                 self.st.disasm.clear();
@@ -1917,12 +2029,15 @@ impl Eng {
             Job::BuildDebug(cfg) => self.build_flash(cfg, true),
             Job::BuildFlash(cfg) => self.build_flash(cfg, false),
             Job::Flash(cfg) => self.flash(cfg, false),
+            Job::FlashSigned(img) => self.flash_signed(img, true),
+            Job::VerifySigned(img) => self.flash_signed(img, false),
             Job::HilTest(cfg) => {
                 // hil.py needs the ports and the ST-Link for itself
                 self.close_proto();
                 self.st.diag = None;
                 self.log = None;
                 self.swd = None;
+                self.st.signed_check = None;
                 self.st.log = None;
                 self.st.swd = None;
                 let py = cfg.python();
@@ -1953,6 +2068,7 @@ impl Eng {
                 }
                 if matches!(self.swd, Some(Swd::Sim)) {
                     self.swd = None;
+                    self.st.signed_check = None;
                     self.st.swd = None;
                     self.st.diag = None;
                     self.st.regs.clear();

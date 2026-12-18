@@ -18,12 +18,31 @@ pub fn real_swd(sh: &Shared) -> bool {
 pub fn flash_status(ui: &mut egui::Ui, sh: &Shared) {
     let p = sh.pal;
     let (label, color) = match sh.st.flash_check {
-        Some(c) if c.same => ("Flash совпадает с загруженным ELF".into(), p.ok),
+        Some(c) if c.same => ("Flash = локальный ELF (сборка разработчика, подпись не проверялась)".into(), p.ok),
         Some(c) => (format!("Flash отличается от ELF с адреса 0x{:08X}", c.at.unwrap_or(0)), p.warn),
         None if sh.st.elf.is_none() => ("Для сверки нужен ELF".into(), p.muted),
         None => ("Совпадение Flash с ELF не подтверждено".into(), p.muted),
     };
-    ui.label(RichText::new(label).color(color));
+    ui.label(RichText::new(label).color(color))
+        .on_hover_text("Сверка с ELF показывает, какая сборка на плате. Подлинность подписанного ПО — раздел «Подлинность ПО».");
+    signed_status(ui, sh);
+}
+
+/// Итог последней сверки с подписанным пакетом, если она была в этом сеансе SWD.
+pub fn signed_status(ui: &mut egui::Ui, sh: &Shared) {
+    use crate::fwtrust::OnBoard;
+    let p = sh.pal;
+    let Some(c) = &sh.st.signed_check else { return };
+    let (text, color) = match &c.on_board {
+        OnBoard::Genuine { .. } => ("✔ На плате подлинное подписанное ПО".to_string(), p.ok),
+        OnBoard::Other { at } => (format!("✖ На плате не то ПО, что в подписанном пакете (отличие с 0x{at:08X})"), p.err),
+        OnBoard::Unread(e) => (format!("? Сверка с подписанным пакетом не состоялась: {e}"), p.muted),
+    };
+    if ui.add(egui::Label::new(RichText::new(text).strong().color(color)).sense(egui::Sense::click()))
+        .on_hover_text("Открыть «Подлинность ПО»").clicked()
+    {
+        sh.act(crate::app::Act::Go(crate::app::View::FirmwarePilot));
+    }
 }
 
 pub fn bar(ui: &mut egui::Ui, sh: &Shared) {

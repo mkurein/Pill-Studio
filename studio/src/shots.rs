@@ -66,7 +66,7 @@ impl Shots {
     }
 }
 
-fn write_bmp(path: &std::path::Path, img: &ColorImage) -> std::io::Result<()> {
+pub fn write_bmp(path: &std::path::Path, img: &ColorImage) -> std::io::Result<()> {
     let [w, h] = img.size;
     let row = (w * 3).div_ceil(4) * 4;
     let size = 54 + row * h;

@@ -1,6 +1,9 @@
-//! Read-only source browser with independent file tabs and follow-PC navigation.
+//! Source browser with independent file tabs and follow-PC navigation. On «Правка кода»
+//! (`editable`) a file can also be edited and saved here; a right click on a line, file or
+//! function opens it in the chosen editor.
 
 use crate::app::Shared;
+use crate::core::editor::{self, EditorKind};
 use crate::core::elf::{self, Elf, Place};
 use crate::core::sources::{Folder, Index};
 use crate::widgets::{card, hint};
@@ -20,13 +23,58 @@ struct Tab {
     text: Result<Vec<String>, String>,
     line: Option<u32>,
     jump: bool,
+    /// Being edited in the studio: the text with `\n` line ends.
+    draft: Option<String>,
+    /// The file as last read or saved, to tell unsaved edits.
+    saved: String,
+    crlf: bool,
+    /// Put the text cursor on `line` on the next frame.
+    place_cursor: bool,
 }
 
 impl Tab {
+    fn new(path: PathBuf) -> Self {
+        let text = Tab::read(&path);
+        Tab { path, text, line: None, jump: false, draft: None, saved: String::new(), crlf: false, place_cursor: false }
+    }
+
     fn read(path: &Path) -> Result<Vec<String>, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         Ok(String::from_utf8_lossy(&bytes).lines().map(|s| s.replace('\t', "    ")).collect())
     }
+
+    fn dirty(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| *d != self.saved)
+    }
+
+    fn start_edit(&mut self) -> Result<(), String> {
+        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
+        let raw = String::from_utf8(bytes).map_err(|_| "Файл не в UTF-8: править его здесь нельзя".to_string())?;
+        self.crlf = raw.contains("\r\n");
+        self.saved = raw.replace("\r\n", "\n");
+        self.draft = Some(self.saved.clone());
+        self.place_cursor = true;
+        self.jump = true;
+        Ok(())
+    }
+
+    /// Write the draft back, keeping the file's line ends.
+    fn save(&mut self) -> Result<(), String> {
+        let Some(draft) = self.draft.clone() else { return Ok(()) };
+        let out = if self.crlf { draft.replace('\n', "\r\n") } else { draft.clone() };
+        std::fs::write(&self.path, out).map_err(|e| format!("Не удалось сохранить: {e}"))?;
+        self.saved = draft;
+        self.text = Tab::read(&self.path);
+        Ok(())
+    }
+}
+
+/// What a click in a menu or toolbar asks for; done after the panes are drawn.
+enum Req {
+    /// Open in an editor: the chosen one (`None`) or another.
+    Ext(PathBuf, u32, Option<EditorKind>),
+    EditHere(PathBuf, u32),
+    Copy(String),
 }
 
 #[derive(Default)]
@@ -48,6 +96,9 @@ pub struct St {
     stop: Option<u32>,
     stop_line: Option<(PathBuf, u32)>,
     status: Option<String>,
+    /// Editing in the studio is allowed («Правка кода»).
+    pub editable: bool,
+    req: Option<Req>,
 }
 
 impl St {
@@ -122,6 +173,12 @@ impl St {
         });
         for tab in &mut self.tabs {
             tab.text = Tab::read(&tab.path);
+            // saved elsewhere (an editor) while open here unchanged: take the new text
+            if tab.draft.is_some() && !tab.dirty() {
+                let _ = tab.start_edit();
+                tab.place_cursor = false;
+                tab.jump = false;
+            }
         }
     }
 
@@ -169,8 +226,7 @@ impl St {
     fn open(&mut self, path: PathBuf, line: Option<u32>) {
         let canonical = path.canonicalize().unwrap_or(path);
         let n = self.tabs.iter().position(|t| t.path == canonical).unwrap_or_else(|| {
-            let text = Tab::read(&canonical);
-            self.tabs.push(Tab { path: canonical, text, line: None, jump: false });
+            self.tabs.push(Tab::new(canonical));
             self.tabs.len() - 1
         });
         if let Some(line) = line {
@@ -233,10 +289,80 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
         ui.add_space(6.0);
         code(ui, sh, st, height);
     }
+    if let Some(req) = st.req.take() {
+        handle(ui, sh, st, req);
+    }
+}
+
+fn handle(ui: &egui::Ui, sh: &Shared, st: &mut St, req: Req) {
+    match req {
+        Req::Ext(path, line, kind) => {
+            let found = match kind {
+                None => sh.cfg.editor_launcher(),
+                Some(k) => editor::resolve(k, &sh.cfg.editor_cmd),
+            };
+            match found {
+                Some(e) => {
+                    let path = crate::core::config::display_path(&path.to_string_lossy()).into_owned();
+                    sh.job(crate::worker::Job::Edit(e, path, line));
+                }
+                None => st.status = Some("Редактор не найден: выберите другой в «Открыть в»".into()),
+            }
+        }
+        Req::EditHere(path, line) => {
+            st.following = false;
+            st.address = None;
+            st.open(path, Some(line));
+            if let Some(tab) = st.selected.map(|n| &mut st.tabs[n]) {
+                if tab.draft.is_none() {
+                    if let Err(e) = tab.start_edit() {
+                        st.status = Some(e);
+                    }
+                } else {
+                    tab.place_cursor = true;
+                }
+            }
+        }
+        Req::Copy(text) => ui.ctx().copy_text(text),
+    }
+}
+
+/// Right-click menu of a line, file or function.
+fn line_menu(ui: &mut egui::Ui, sh: &Shared, path: &Path, line: u32, editable: bool, req: &mut Option<Req>) {
+    let name = sh.cfg.editor_launcher().map_or("редакторе".to_string(), |e| e.kind.label().to_string());
+    if ui.button(format!("↗ Открыть в {name}")).clicked() {
+        *req = Some(Req::Ext(path.to_path_buf(), line, None));
+        ui.close();
+    }
+    ui.menu_button("Открыть в другом редакторе", |ui| {
+        for k in [EditorKind::Zed, EditorKind::VsCode, EditorKind::Cursor, EditorKind::System] {
+            let found = editor::find(k).is_some();
+            let text = if found { k.label().to_string() } else { format!("{} — не установлен", k.label()) };
+            if ui.add_enabled(found, egui::Button::new(text)).clicked() {
+                *req = Some(Req::Ext(path.to_path_buf(), line, Some(k)));
+                ui.close();
+            }
+        }
+        if !sh.cfg.editor_cmd.trim().is_empty() && ui.button("Своя команда").clicked() {
+            *req = Some(Req::Ext(path.to_path_buf(), line, Some(EditorKind::Custom)));
+            ui.close();
+        }
+    });
+    if editable && ui.button("✎ Править здесь, в студии").clicked() {
+        *req = Some(Req::EditHere(path.to_path_buf(), line));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Копировать путь:строку").clicked() {
+        *req = Some(Req::Copy(format!("{}:{line}", path.display())));
+        ui.close();
+    }
 }
 
 fn navigator(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
     let p = sh.pal;
+    let editable = st.editable;
+    let mut req = None;
     card(ui, &p, "", |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
@@ -276,7 +402,10 @@ fn navigator(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                         hint(ui, &p, "Откройте папку проекта на «Обзоре» или обновите список файлов.");
                     }
                     Search::Files if query.is_empty() => {
-                        file = tree(ui, &st.root, &st.index.tree, chosen);
+                        let mut menu = |r: &egui::Response, path: &Path| {
+                            r.context_menu(|ui| line_menu(ui, sh, path, 1, editable, &mut req));
+                        };
+                        file = tree(ui, &st.root, &st.index.tree, chosen, &mut menu);
                     }
                     Search::Files => {
                         let mut matches = st
@@ -290,7 +419,9 @@ fn navigator(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                         }
                         for (n, path) in matches.enumerate() {
                             let title = relative(&st.root, path);
-                            if ui.selectable_label(chosen == Some(path), title).clicked() || (enter && n == 0) {
+                            let r = ui.selectable_label(chosen == Some(path), title);
+                            r.context_menu(|ui| line_menu(ui, sh, path, 1, editable, &mut req));
+                            if r.clicked() || (enter && n == 0) {
                                 file = Some(path.clone());
                             }
                         }
@@ -328,17 +459,22 @@ fn navigator(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                                 ),
                                 None => f.name.clone(),
                             };
-                            if ui
-                                .selectable_label(st.address == Some(f.addr), RichText::new(label).monospace().small())
-                                .clicked()
-                                || (enter && n == 0)
-                            {
+                            let r = ui.selectable_label(st.address == Some(f.addr), RichText::new(label).monospace().small());
+                            if let Some(place) = &f.place {
+                                if let Some(path) = st.index.resolve(&st.root, &place.file) {
+                                    r.context_menu(|ui| line_menu(ui, sh, &path, place.line, editable, &mut req));
+                                }
+                            }
+                            if r.clicked() || (enter && n == 0) {
                                 function = Some((f.addr, f.place.clone()));
                             }
                         }
                     }
                 }
             });
+        if req.is_some() {
+            st.req = req;
+        }
         if let Some(path) = file {
             st.browse_file(path);
         }
@@ -358,7 +494,13 @@ fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
-fn tree(ui: &mut egui::Ui, dir: &Path, folder: &Folder, chosen: Option<&Path>) -> Option<PathBuf> {
+fn tree(
+    ui: &mut egui::Ui,
+    dir: &Path,
+    folder: &Folder,
+    chosen: Option<&Path>,
+    menu: &mut dyn FnMut(&egui::Response, &Path),
+) -> Option<PathBuf> {
     let mut selected = None;
     for (name, folder) in &folder.folders {
         let path = dir.join(name);
@@ -366,7 +508,7 @@ fn tree(ui: &mut egui::Ui, dir: &Path, folder: &Folder, chosen: Option<&Path>) -
         if let Some(path) = egui::CollapsingHeader::new(name)
             .id_salt(&path)
             .default_open(open)
-            .show(ui, |ui| tree(ui, &path, folder, chosen))
+            .show(ui, |ui| tree(ui, &path, folder, chosen, &mut *menu))
             .body_returned
             .flatten()
         {
@@ -374,7 +516,9 @@ fn tree(ui: &mut egui::Ui, dir: &Path, folder: &Folder, chosen: Option<&Path>) -
         }
     }
     for path in &folder.files {
-        if ui.selectable_label(chosen == Some(path), basename(path)).clicked() {
+        let r = ui.selectable_label(chosen == Some(path), basename(path));
+        menu(&r, path);
+        if r.clicked() {
             selected = Some(path.clone());
         }
     }
@@ -431,6 +575,8 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
             hint(ui, &p, "Выберите файл или функцию. При остановке откроется текущая строка программы.");
             return;
         };
+        let editable = st.editable;
+        let mut req = None;
         let tab = &mut st.tabs[n];
         let path = relative(&st.root, &tab.path);
         let pc_line =
@@ -439,24 +585,66 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
             Some(line) => format!("{path}:{line}"),
             None => path,
         };
+        let name = sh.cfg.editor_launcher().map_or("редакторе".to_string(), |e| e.kind.label().to_string());
+        let editing = tab.draft.is_some();
+        let save_key = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+        let mut save = editing && ui.input_mut(|i| i.consume_shortcut(&save_key));
+        let mut build = false;
         ui.horizontal_wrapped(|ui| {
-            let editor = sh.cfg.editor_launcher();
-            let name = editor.as_ref().map_or("редакторе", |e| e.kind.label());
             if ui
-                .small_button(format!("Править в {name}"))
-                .on_hover_text("Открыть эту строку в редакторе (выбор — «Правка кода» или «Настройки»). Двойной щелчок по строке — то же.")
+                .small_button(format!("↗ Открыть в {name}"))
+                .on_hover_text("Эта строка в выбранном редакторе. Двойной щелчок по строке — то же; правая кнопка — другие редакторы.")
                 .clicked()
             {
-                if let Some(e) = editor {
-                    let path = crate::core::config::display_path(&tab.path.to_string_lossy()).into_owned();
-                    sh.job(crate::worker::Job::Edit(e, path, tab.line.unwrap_or(1)));
-                } else {
-                    st.status = Some("Редактор не найден: выберите его в «Правке кода» или в «Настройках»".into());
+                req = Some(Req::Ext(tab.path.clone(), tab.line.unwrap_or(1), None));
+            }
+            if editable && !editing {
+                if ui.small_button("✎ Править здесь").on_hover_text("Править файл прямо в студии; ⌘S — сохранить").clicked() {
+                    req = Some(Req::EditHere(tab.path.clone(), tab.line.unwrap_or(1)));
+                }
+            }
+            if editing {
+                let dirty = tab.dirty();
+                save |= ui.add_enabled(dirty, egui::Button::new("💾 Сохранить").small()).on_hover_text("⌘S").clicked();
+                if ui
+                    .add_enabled(!sh.busy && sh.st.job.is_none(), egui::Button::new("💾 Сохранить, собрать и прошить").small())
+                    .clicked()
+                {
+                    save = true;
+                    build = true;
+                }
+                let close = if dirty { "Отменить правки" } else { "Закончить правку" };
+                if ui.small_button(close).clicked() {
+                    tab.draft = None;
+                }
+                if dirty {
+                    ui.label(RichText::new("● не сохранено").small().color(p.warn));
                 }
             }
             ui.label(RichText::new(label).monospace().small().color(p.muted));
         });
+        if save && tab.draft.is_some() {
+            match tab.save() {
+                Ok(()) => {
+                    if build {
+                        sh.job(crate::worker::Job::BuildFlash(sh.cfg.clone()));
+                    }
+                }
+                Err(e) => st.status = Some(e),
+            }
+        }
         ui.separator();
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+        if let Some(draft) = tab.draft.as_mut() {
+            edit_view(ui, sh, &tab.path, tab.line, &mut tab.jump, &mut tab.place_cursor, draft, height, &mut req);
+            if let Some(r) = req.take() {
+                if let Req::Ext(_, line, _) | Req::EditHere(_, line) = &r {
+                    tab.line = Some(*line);
+                }
+                st.req = Some(r);
+            }
+            return;
+        }
         let rows = match &tab.text {
             Ok(rows) => rows,
             Err(error) => {
@@ -464,7 +652,6 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                 return;
             }
         };
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let step = row_height + ui.spacing().item_spacing.y;
         let mut scroll =
             egui::ScrollArea::both().id_salt(("source", &tab.path)).auto_shrink([false, false]).max_height(height);
@@ -486,17 +673,85 @@ fn code(ui: &mut egui::Ui, sh: &Shared, st: &mut St, height: f32) {
                     egui::Label::new(RichText::new(format!("{mark}{line:5}  {}", rows[i])).monospace().color(color))
                         .extend().sense(egui::Sense::click()),
                 );
-                if r.clicked() || r.double_clicked() {
+                if r.clicked() || r.double_clicked() || r.secondary_clicked() {
                     tab.line = Some(line);
                     st.address = None;
                     st.following = false;
                 }
                 if r.double_clicked() {
-                    if let Some(e) = sh.cfg.editor_launcher() {
-                        let path = crate::core::config::display_path(&tab.path.to_string_lossy()).into_owned();
-                        sh.job(crate::worker::Job::Edit(e, path, line));
-                    }
+                    req = Some(Req::Ext(tab.path.clone(), line, None));
                 }
+                r.context_menu(|ui| line_menu(ui, sh, &tab.path, line, editable, &mut req));
+            }
+        });
+        if req.is_some() {
+            st.req = req;
+        }
+    });
+}
+
+/// The file as editable text with line numbers; no wrapping, so numbers stay in line.
+#[allow(clippy::too_many_arguments)]
+fn edit_view(
+    ui: &mut egui::Ui,
+    sh: &Shared,
+    path: &Path,
+    line: Option<u32>,
+    jump: &mut bool,
+    place_cursor: &mut bool,
+    draft: &mut String,
+    height: f32,
+    req: &mut Option<Req>,
+) {
+    let p = sh.pal;
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let row_height = ui.fonts_mut(|f| f.row_height(&font));
+    let rows = draft.split('\n').count().max(1);
+    let numbers = (1..=rows).map(|n| format!("{n:5}")).collect::<Vec<_>>().join("\n");
+    let mut scroll = egui::ScrollArea::both().id_salt(("edit", path)).auto_shrink([false, false]).max_height(height);
+    if std::mem::take(jump) {
+        let focus = line.unwrap_or(1).saturating_sub(1) as f32;
+        scroll = scroll.vertical_scroll_offset((focus * row_height - height * 0.35).max(0.0));
+    }
+    // char index of the start of `line`, for placing the cursor there
+    let start = line.map(|l| {
+        draft.split_inclusive('\n').take(l.saturating_sub(1) as usize).map(|s| s.chars().count()).sum::<usize>()
+    });
+    let fg = p.fg;
+    scroll.show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(RichText::new(numbers).font(font.clone()).color(p.muted));
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                let job = egui::text::LayoutJob::simple(text.as_str().to_owned(), font.clone(), fg, f32::INFINITY);
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            let out = egui::TextEdit::multiline(draft)
+                .code_editor()
+                .frame(false)
+                .margin(egui::Margin::ZERO)
+                .desired_width(f32::INFINITY)
+                .desired_rows(rows)
+                .lock_focus(true)
+                .layouter(&mut layouter)
+                .show(ui);
+            if std::mem::take(place_cursor) {
+                if let Some(idx) = start {
+                    let mut state = out.state.clone();
+                    let at = egui::text::CCursor::new(idx);
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(at)));
+                    state.store(ui.ctx(), out.response.id);
+                }
+                out.response.request_focus();
+            }
+            let cursor_line = out
+                .cursor_range
+                .map(|r| draft.chars().take(r.primary.index).filter(|c| *c == '\n').count() as u32 + 1)
+                .or(line)
+                .unwrap_or(1);
+            out.response.context_menu(|ui| line_menu(ui, sh, path, cursor_line, false, req));
+            if let Some(Req::Ext(_, l, _)) = req.as_mut() {
+                *l = cursor_line;
             }
         });
     });

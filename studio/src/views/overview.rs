@@ -12,6 +12,10 @@ use eframe::egui::{self, RichText};
 pub struct St {
     project_path: String,
     elf_path: String,
+    /// «Определять автоматически» unticked, path not loaded yet; with the project it belongs to.
+    elf_manual: Option<String>,
+    /// The saved path the text field was last filled from.
+    elf_seen: String,
     hist_all: bool,
 }
 
@@ -125,16 +129,22 @@ fn project(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                             continue;
                         }
                         if ui.selectable_label(cur == want, label).on_hover_text(hint).clicked() && cur != want {
-                            let (cmd, elf) = cfg.kind_build(want);
+                            let (cmd, _) = cfg.kind_build(want);
                             let mut c = cfg.clone();
                             c.build_cmd = cmd;
                             sh.act(Act::SaveCfg(Box::new(c)));
-                            sh.act(Act::ProjectElf(elf));
+                            // a variant's own ELF (or none chosen) → automatic: follows the variant;
+                            // a path of your own stays
+                            let saved = cfg.projects.get(&cfg.project_dir).map(|o| o.elf.clone()).unwrap_or_default();
+                            let variant_paths = [FwKind::Rtos, FwKind::Superloop, FwKind::Embassy].map(|k| cfg.kind_build(k).1);
+                            if saved.is_empty() || variant_paths.contains(&saved) {
+                                sh.act(Act::ProjectElf(String::new()));
+                            }
                         }
                     }
                 });
                 ui.label(RichText::new("ⓘ").color(p.muted)).on_hover_text(
-                    "Меняет команду сборки и путь к ELF. Протокол, лог и g_diag у вариантов одинаковые; \
+                    "Меняет команду сборки; ELF при «Определять автоматически» берётся из папки варианта. Протокол, лог и g_diag у вариантов одинаковые; \
                      какой вариант стоит на плате, видно на экране «Исполнение».",
                 );
             });
@@ -187,26 +197,68 @@ fn build(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 ui.label(RichText::new(if ok { "Операция завершена" } else { "Ошибка операции" }).color(if ok { p.ok } else { p.err }));
             }
             ui.add_space(4.0);
-            ui.collapsing("Путь к ELF", |ui| {
-                if st.elf_path.is_empty() {
-                    if let Some(path) = sh.cfg.projects.get(&sh.cfg.project_dir) {
-                        st.elf_path.clone_from(&path.elf);
-                    }
-                }
-                ui.horizontal_wrapped(|ui| {
-                    let width = (ui.available_width() - 92.0).clamp(110.0, 420.0);
-                    ui.add_enabled(idle, egui::TextEdit::singleline(&mut st.elf_path).hint_text("Например Release/firmware.elf").desired_width(width));
-                    if ui.add_enabled(idle && !st.elf_path.trim().is_empty(), egui::Button::new("Загрузить")).clicked() {
-                        sh.act(Act::ProjectElf(st.elf_path.trim().trim_matches('"').into()));
-                    }
-                    if ui.add_enabled(idle, egui::Button::new("Определять автоматически")).clicked() {
-                        st.elf_path.clear();
-                        sh.act(Act::ProjectElf(String::new()));
-                    }
-                });
-            });
+            ui.collapsing("Путь к ELF", |ui| elf_choice(ui, sh, st, idle));
         }
     });
+}
+
+/// «Определять автоматически» as a checkbox: ticked — the studio picks the ELF of the
+/// selected variant and shows it; unticked — a path of your own.
+fn elf_choice(ui: &mut egui::Ui, sh: &Shared, st: &mut St, idle: bool) {
+    let p = sh.pal;
+    let dir = &sh.cfg.project_dir;
+    let saved = sh.cfg.projects.get(dir).map(|o| o.elf.clone()).unwrap_or_default();
+    if st.elf_manual.as_ref().is_some_and(|d| d != dir) {
+        st.elf_manual = None;
+    }
+    let mut auto = saved.is_empty() && st.elf_manual.is_none();
+    let current = sh.st.elf.as_ref().map(|e| {
+        let path = e.path.to_string_lossy().into_owned();
+        path.strip_prefix(&format!("{dir}/")).map(str::to_string).unwrap_or(path)
+    });
+    if ui
+        .add_enabled(idle, egui::Checkbox::new(&mut auto, "Определять автоматически"))
+        .on_hover_text("ELF выбранного варианта: FreeRTOS — build/…, суперцикл — build/superloop/…, Embassy — build/embassy/…")
+        .changed()
+    {
+        if auto {
+            st.elf_manual = None;
+            st.elf_path.clear();
+            sh.act(Act::ProjectElf(String::new()));
+        } else {
+            st.elf_manual = Some(dir.clone());
+            st.elf_path = current.clone().unwrap_or_default();
+        }
+    }
+    if auto {
+        match &current {
+            Some(path) => hint(ui, &p, &format!("Сейчас: {path} — меняется вместе с вариантом сборки")),
+            None => hint(ui, &p, "ELF пока не найден: соберите проект"),
+        }
+        return;
+    }
+    if st.elf_manual.is_none() && (st.elf_path.is_empty() || st.elf_seen != saved) {
+        st.elf_path.clone_from(&saved);
+    }
+    st.elf_seen.clone_from(&saved);
+    ui.horizontal_wrapped(|ui| {
+        let width = (ui.available_width() - 92.0).clamp(110.0, 420.0);
+        let r = ui.add_enabled(idle, egui::TextEdit::singleline(&mut st.elf_path).hint_text("Например Release/firmware.elf").desired_width(width));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let path = st.elf_path.trim().trim_matches('"').to_string();
+        let changed = path != saved;
+        if (ui.add_enabled(idle && !path.is_empty() && changed, egui::Button::new("Загрузить")).clicked() || (enter && !path.is_empty()))
+            && idle
+        {
+            st.elf_manual = None;
+            sh.act(Act::ProjectElf(path));
+        }
+    });
+    if saved.is_empty() {
+        hint(ui, &p, "Свой путь относительно папки проекта или полный. Нажмите «Загрузить» или Enter.");
+    } else {
+        hint(ui, &p, &format!("Используется свой путь: {saved}. Чтобы вернуть выбор по варианту — включите флажок."));
+    }
 }
 
 fn board(ui: &mut egui::Ui, sh: &Shared) {

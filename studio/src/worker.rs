@@ -1997,6 +1997,9 @@ impl Eng {
                 self.reload_elf(true);
             }
             Job::Board(svd, cfg) => {
+                // The board is a thread-local in tests: the I/O thread needs its own copy.
+                #[cfg(test)]
+                boards::set(cfg.board);
                 self.svd = svd;
                 self.use_project(&cfg);
             }
@@ -2302,5 +2305,58 @@ mod black_build_tests {
             assert!(!parsed.flash_image.is_empty());
             println!("{cmd} -> {}", path.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod signed_hardware_tests {
+    use super::*;
+    use crate::fwtrust::OnBoard;
+
+    /// Writes a verified F411 package into the Black Pill on the ST-Link and checks it back.
+    /// `F411_SIGNED_PACKAGE=<dir> F411_SIGNED_PUBLIC=<key.sec1> cargo test -- --ignored signed_package_on_black_pill`
+    #[test]
+    #[ignore = "writes Flash of the Black Pill on the ST-Link"]
+    fn signed_package_on_black_pill() {
+        let board = boards::BoardId::BlackPill;
+        boards::set(board);
+        let pkg = std::env::var("F411_SIGNED_PACKAGE").expect("F411_SIGNED_PACKAGE");
+        let key = std::env::var("F411_SIGNED_PUBLIC").expect("F411_SIGNED_PUBLIC");
+        let v = crate::firmware_pilot::verify(std::path::Path::new(&pkg), std::path::Path::new(&key), board).unwrap();
+        let cfg = Config { board, ..Config::default() };
+        let worker = Worker::spawn(egui::Context::default(), Arc::new(Vec::new()), &cfg);
+        let run = |job: Job| {
+            worker.send(job);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while worker.busy() {
+                assert!(Instant::now() < deadline, "worker did not finish the job");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let u = worker.take();
+            for (_, t) in &u.toasts {
+                eprintln!("toast: {t}");
+            }
+            u.state
+        };
+        run(Job::Board(Arc::new(Vec::new()), Box::new(cfg.clone())));
+        let st = run(Job::SwdOpen(cfg.ocd.clone())).expect("state after SWD open");
+        assert_eq!(st.idcode.and_then(boards::by_idcode), Some(board), "Black Pill not on the ST-Link");
+        let img = |image: Arc<[u8]>| SignedImage { board, base: v.base(), image, evidence: v.evidence(), version: v.version().into() };
+        let check = |st: Option<State>| st.and_then(|s| s.signed_check).map(|c| c.on_board).expect("no signed check");
+
+        let before = check(run(Job::VerifySigned(img(v.image()))));
+        eprintln!("before: {before:?}");
+        assert!(!matches!(before, OnBoard::Unread(_)));
+
+        let after = check(run(Job::FlashSigned(img(v.image()))));
+        assert_eq!(after, OnBoard::Genuine { bytes: v.image().len() });
+
+        assert_eq!(check(run(Job::VerifySigned(img(v.image())))), OnBoard::Genuine { bytes: v.image().len() });
+
+        let mut other = v.image().to_vec();
+        let at = other.len() - 3;
+        other[at] ^= 0x5a;
+        assert_eq!(check(run(Job::VerifySigned(img(other.into())))), OnBoard::Other { at: v.base() + at as u32 });
+        run(Job::SwdClose);
     }
 }

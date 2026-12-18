@@ -16,6 +16,7 @@ pub mod proto;
 pub mod sim;
 pub mod sources;
 pub mod svd;
+pub mod tunables;
 
 /// `g_diag` from Core/Inc/diag.h (24 words, .noinit RAM). Keep in sync.
 #[derive(Clone, Debug, Default)]

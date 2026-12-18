@@ -14,6 +14,7 @@ pub mod rtos;
 pub mod settings;
 pub mod sources;
 pub mod swd_help;
+pub mod tune;
 
 pub mod live;
 pub mod assistant;

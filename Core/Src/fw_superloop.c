@@ -3,7 +3,7 @@
  * One loop in main() runs three jobs that never block:
  *
  *   job 0  UART  every pass   drain the RX ring, a 20 ms gap ends the frame
- *   job 1  LED   every 1 s    blink PC13
+ *   job 1  LED   every LED_TOGGLE_MS (tunables.h)   toggle PC13
  *   job 2  SYS   every 1 s    heartbeat, watchdog, Tick/DIAG/LOOP log
  *
  * Time of every pass and of every job is measured with the same microsecond
@@ -19,6 +19,7 @@
 #include "uart.h"
 #include "diag.h"
 #include "DataFile.h"
+#include "tunables.h"
 #include <string.h>
 
 #define JOB_UART 0u
@@ -79,15 +80,15 @@ void fw_start(void)
     diag_wdg_start();     /* from here every job must keep checking in */
     log_printf("Superloop running...\r\n");
 
-    uint32_t next_led = HAL_GetTick() + 1000u;
-    uint32_t next_sys = next_led;
+    uint32_t next_led = HAL_GetTick() + LED_TOGGLE_MS;
+    uint32_t next_sys = HAL_GetTick() + 1000u;
     for (;;) {
         uint32_t t0 = diag_runtime_us();
         uint32_t now = HAL_GetTick();
 
         run_job(JOB_UART, job_uart);
         /* (int32_t) difference: correct across the 49-day tick wrap */
-        if ((int32_t)(now - next_led) >= 0) { next_led += 1000u; run_job(JOB_LED, job_led); }
+        if ((int32_t)(now - next_led) >= 0) { next_led += LED_TOGGLE_MS; run_job(JOB_LED, job_led); }
         if ((int32_t)(now - next_sys) >= 0) { next_sys += 1000u; run_job(JOB_SYS, job_sys); }
 
         uint32_t dt = diag_runtime_us() - t0;

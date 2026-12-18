@@ -20,6 +20,7 @@ mod diag;
 mod exec;
 #[cfg(feature = "f411")]
 mod nor;
+mod tunables;
 #[cfg(feature = "f411")]
 type Storage = nor::Nor;
 // The shared UART task takes no peripheral or storage space on Blue Pill.
@@ -246,7 +247,7 @@ async fn led_task() {
         if !LED_MANUAL.load(Ordering::Relaxed) {
             board::led_toggle();
         }
-        Timer::after_secs(1).await;
+        Timer::after_millis(tunables::LED_TOGGLE_MS).await;
     }
 }
 

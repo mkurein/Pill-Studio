@@ -52,6 +52,8 @@ pub enum Job {
     BootTrace(Vec<u32>),
     /// Compare the board's Flash with the loaded ELF.
     VerifyFlash,
+    /// Sample PC13 (GPIOC ODR bit 13) over SWD for this many ms and measure the blink.
+    MeasureBlink(u64),
     /// Write the bytes of a verified signed package (no ELF, no path), then read
     /// the Flash back and compare it with those bytes.
     FlashSigned(SignedImage),
@@ -93,6 +95,19 @@ pub enum Job {
     /// Another board was selected (`boards::cur()` is already switched): close
     /// every link, take its SVD and project, reload the ELF.
     Board(Arc<Vec<Peripheral>>, Box<Config>),
+}
+
+/// PC13 sampled over SWD for a few seconds while the core runs.
+#[derive(Clone, Debug, Default)]
+pub struct Blink {
+    /// Bumped by every measurement, so a view can wait for a fresh one.
+    pub seq: u64,
+    /// Median time between two toggles, ms.
+    pub toggle_ms: Option<f64>,
+    pub toggles: usize,
+    pub samples: usize,
+    pub secs: f64,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -175,6 +190,8 @@ pub struct State {
     pub flash_check: Option<FlashCheck>,
     /// Flash of the connected board compared with a verified signed package.
     pub signed_check: Option<SignedCheck>,
+    /// PC13 blink measured over SWD («Правка кода»).
+    pub blink: Option<Blink>,
     /// Last TASKS reply and the one before it (CPU share = their difference).
     pub tasks: Option<Tasks>,
     pub tasks_prev: Option<Tasks>,
@@ -1256,6 +1273,50 @@ impl Eng {
         }
     }
 
+    /// Reads GPIOC ODR in a loop while the program runs (the AHB/APB read does not
+    /// stop the core) and takes the median gap between PC13 edges.
+    fn measure_blink(&mut self, ms: u64) {
+        let seq = self.st.blink.as_ref().map_or(0, |b| b.seq) + 1;
+        let mut b = Blink { seq, ..Default::default() };
+        let odr = match boards::cur().family {
+            boards::Family::F1 => 0x4001_100C,
+            boards::Family::F4 => 0x4002_0814,
+        };
+        if !matches!(self.swd, Some(Swd::Real(_))) {
+            b.error = Some("Подключите ST-Link: замер идёт по SWD".into());
+        } else if self.st.swd_state == "halted" {
+            b.error = Some("Ядро остановлено отладчиком — продолжите выполнение (F5)".into());
+        } else {
+            let t0 = Instant::now();
+            let mut last = None;
+            let mut edges = vec![];
+            while t0.elapsed() < Duration::from_millis(ms) {
+                match self.swd_read(odr, 1) {
+                    Ok(v) => {
+                        b.samples += 1;
+                        let bit = v[0] >> 13 & 1;
+                        if last.is_some_and(|l| l != bit) {
+                            edges.push(t0.elapsed().as_secs_f64() * 1000.0);
+                        }
+                        last = Some(bit);
+                    }
+                    Err(e) => {
+                        b.error = Some(e);
+                        break;
+                    }
+                }
+            }
+            b.secs = t0.elapsed().as_secs_f64();
+            b.toggles = edges.len();
+            b.toggle_ms = crate::core::tunables::median_gap(&edges);
+            if b.error.is_none() && b.toggles == 0 {
+                b.error = Some("PC13 не переключался: светодиод в ручном режиме или программа стоит".into());
+            }
+        }
+        self.st.blink = Some(b);
+        self.repaint = true;
+    }
+
     fn swd_refresh_state(&mut self) {
         self.st.swd_state = match self.swd.as_mut() {
             Some(Swd::Real(o)) => o.state(),
@@ -2054,6 +2115,7 @@ impl Eng {
                     Err(e) => self.toast(Tone::Err, e),
                 }
             }
+            Job::MeasureBlink(ms) => self.measure_blink(ms),
             Job::OcdExec(c) => {
                 let r = match self.swd.as_mut() {
                     Some(Swd::Real(o)) => o.eval(&c),

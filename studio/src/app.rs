@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Overview,
+    Tune,
     FirmwarePilot,
     PrimGpt,
     Board,
@@ -43,6 +44,7 @@ impl View {
 /// (view, icon, title, hint). Everyday screens, always visible (as in H7 Studio).
 pub const NAV: &[(View, &str, &str, &str)] = &[
     (View::Overview, "◉", "Обзор", "проект, вариант прошивки, сборка, сверка и подключение ST-Link"),
+    (View::Tune, "✎", "Правка кода", "поменять число в исходнике, собрать, прошить и замерить на плате"),
     (View::FirmwarePilot, "✓", "Подлинность ПО", "подписанный пакет: подлинное / ошибочное / подделка, прошивка и сверка платы"),
     (View::PrimGpt, "◇", "primGPT", "UART, STATUS, симулятор и автотест"),
     (View::Rtos, "⟳", "Исполнение", "FreeRTOS: задачи, стеки, куча · суперцикл: задания и время прохода"),
@@ -132,6 +134,7 @@ impl Shared {
 #[derive(Default)]
 pub struct ViewState {
     pub overview: views::overview::St,
+    pub tune: views::tune::St,
     pub firmware_pilot: views::firmware_pilot::St,
     pub primgpt: views::primgpt::St,
     pub board: views::board::St,
@@ -593,6 +596,7 @@ impl eframe::App for App {
                 let vs = &mut self.vs;
                 match sh.view {
                     View::Overview => views::overview::show(ui, sh, &mut vs.overview),
+                    View::Tune => views::tune::show(ui, sh, &mut vs.tune),
                     View::FirmwarePilot => {
                         let target = crate::firmware_pilot::Target {
                             board: (sh.cfg.board == boards::cur().id

@@ -2,7 +2,7 @@
  * FreeRTOS build (PRIM_USE_RTOS=1, the default): three tasks run app.c.
  *
  *   defaultTask  prio Normal       once a second: heartbeat, watchdog, Tick/DIAG log
- *   LedTask      prio Normal       once a second: blink PC13
+ *   LedTask      prio Normal       every LED_TOGGLE_MS (tunables.h): toggle PC13
  *   Uart1Task    prio AboveNormal  frames from USART1 (queue, 20 ms gap = end)
  *
  * defaultTask is created by the CubeMX code in main.c (heap); LedTask and
@@ -18,6 +18,7 @@
 #include "uart.h"
 #include "diag.h"
 #include "DataFile.h"
+#include "tunables.h"
 #include <string.h>
 
 extern osThreadId_t defaultTaskHandle;     /* main.c (CubeMX) */
@@ -36,7 +37,7 @@ static void LedTask(void *arg)
     for (;;) {
         diag_wdg_alive(DIAG_WDG_LED);
         app_led_tick();
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(pdMS_TO_TICKS(LED_TOGGLE_MS));
     }
 }
 

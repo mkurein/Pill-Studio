@@ -24,7 +24,7 @@ main()  → HAL, такты, GPIO, UART, SPI → app_init() (FRAM)
         → for (;;) {
               uart  — каждый проход: забрать байты из кольца, пауза ≥ 20 мс после
                       последнего байта (метку ставит прерывание) = конец кадра → app_rx_end()
-              led   — раз в 1 с: мигание PC13
+              led   — раз в LED_TOGGLE_MS (Core/Inc/tunables.h, 1000 мс): мигание PC13
               sys   — раз в 1 с: heartbeat, сторож, Tick; раз в 5 с DIAG и LOOP
               время прохода → g_diag.loop_*, время задания → g_diag.job_max_us[]
           }

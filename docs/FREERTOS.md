@@ -13,7 +13,7 @@ Black Pill (репозиторий F411CE) — в конце, раздел «Bla
 |------|-------|----------|----------|--------|---------|
 | Uart1Task | `Uart1Task` (fw_rtos.c) | AboveNormal (25) | 1024, static | blocks on queue | UART1 frames, commands |
 | defaultTask | `StartDefaultTask` → `fw_default_task` | Normal (24) | 1024, heap | 1 s / 5 s | tick log, `g_diag.heartbeat`, heap/stack diag |
-| LedTask | `LedTask` (fw_rtos.c) | Normal (24) | 384, static | 1 s | toggle PC13 (only in auto mode, ADR-011) |
+| LedTask | `LedTask` (fw_rtos.c) | Normal (24) | 384, static | `LED_TOGGLE_MS` (tunables.h, 1 s) | toggle PC13 (only in auto mode, ADR-011) |
 | Tmr Svc | kernel | 2 | 80 words | — | `configUSE_TIMERS=1` нужен CMSIS-RTOS2, таймеров нет |
 | IDLE | kernel | 0 | 128 words | — | — |
 

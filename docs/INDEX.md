@@ -1,6 +1,7 @@
 # Project Index
 
-[Стенд Blue Pill, сбои Embassy и проверка PING](../BLUE_PILL_DEBUG.md)
+[Стенд Blue Pill, сбои Embassy и проверка PING](../BLUE_PILL_DEBUG.md) ·
+[Начало работы: сборка, прошивка, ключи, подпись, C и Rust](../START.md)
 
 Сначала карта, потом только нужные файлы. `tok` — токены Qwen3.8-27B
 (замер `/tokenize`, 2026-09-22). Бюджет входа ~6000 из 8192.
@@ -18,7 +19,7 @@
 | [HARDWARE.md](HARDWARE.md) · [PINOUT.md](PINOUT.md) | 1100 · 700 | Blue Pill и Black Pill: MCU, периферия, память, пины |
 | [API.md](API.md) | 810 | сигнатуры функций модулей |
 | [SAFETY.md](SAFETY.md) | 470 | аварийные состояния |
-| [DECISIONS.md](DECISIONS.md) | 1900 | ADR-001..018 |
+| [DECISIONS.md](DECISIONS.md) | ~2600 | ADR-001..025 |
 | [TODO.md](TODO.md) | 1000 | задачи T1..T11 |
 | [TASK_TEMPLATE.md](TASK_TEMPLATE.md) | 320 | формат задачи для Qwen |
 | [HIL_TESTING.md](HIL_TESTING.md) | ~900 | автотест на плате: `tools/hil.py`, подключение обеих плат |
@@ -62,6 +63,8 @@ Black Pill (`../F411CE`): те же модули, отличаются `main.c` 
 | пины / периферия | PINOUT, HARDWARE, msp.c (фрагмент), `MX_*_Init` |
 | другая плата / перенос на F411 | HARDWARE, PINOUT, HIL_TESTING (§ Две платы), ADR-016 |
 | Pill Studio | `studio/README.md`, ADR-014..016, `core/boards.rs` |
+| правка кода / редактор | CODE_EDIT_GUIDE, ADR-025, `studio/src/views/tune.rs`, `views/sources.rs`, `core/editor.rs` |
+| подпись прошивки | FIRMWARE_TRUST_GUIDE, START §3–4, `tools/sign_fw_package.py`, `studio/src/fwtrust.rs` |
 | CubeMX regen | DECISIONS (ADR-005), primGPT.ioc, msp.c |
 
 Поиск: `rg "Uart1Task" Core/`, `rg "UART_TIMEOUT_MS" .`
@@ -78,6 +81,9 @@ Black Pill (`../F411CE`): те же модули, отличаются `main.c` 
 | [`tools/RUN.md`](../tools/RUN.md) | хост `uart_check.py` / `.sh` из PowerShell |
 | [`studio/`](../studio/README.md) | Pill Studio — GUI (Rust egui) для Blue Pill и Black Pill: плата, MCU, регистры по SWD, UART-протокол, RTOS-монитор, разбор сбоев, сборка/прошивка/автотест; ADR-014, ADR-016 |
 | [`studio/BUILD.md`](../studio/BUILD.md) | команды сборки студии: Windows (`setup.exe`) и macOS (`.dmg`) |
+| [`START.md`](../START.md) | начало работы с нуля: установка, первая прошивка, ключи и подпись, дорога C и Rust |
+| [`CODE_EDIT_GUIDE.md`](../CODE_EDIT_GUIDE.md) | «Правка кода» в Pill Studio: правка в студии или во внешнем редакторе, сборка и прошивка |
+| [`FIRMWARE_TRUST_GUIDE.md`](../FIRMWARE_TRUST_GUIDE.md) | подписанный пакет: подпись, проверка, «Подлинность ПО» |
 | [`VERSION_MANAGEMENT.md`](../VERSION_MANAGEMENT.md) | версия: `config/version.json`, `tools/update_version.py`, порядок выпуска; история — [`CHANGELOG.md`](../CHANGELOG.md) |
 
 Если модели нужен кусок оттуда — давать раздел, не файл целиком.

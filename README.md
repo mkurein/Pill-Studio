@@ -1,6 +1,6 @@
 # Pill Studio — primGPT для Blue Pill и Black Pill
 
-![Версия 0.10.0](https://img.shields.io/badge/версия-0.10.0-4f46e5?style=flat-square)
+![Версия 0.10.1](https://img.shields.io/badge/версия-0.10.1-4f46e5?style=flat-square)
 
 Прошивка **primGPT** (FreeRTOS, суперцикл или Rust + Embassy) и отладочная студия **Pill Studio** для двух плат:
 
@@ -19,6 +19,9 @@
 ![Pill Studio](studio/docs/screens/01_overview_dark.jpg)
 
 ## Быстрый старт
+
+С нуля, по шагам — **[START.md](START.md)**: что поставить, первая прошивка, ключи и подпись
+выпуска, дорога для правки и отладки на C и Rust.
 
 ```bash
 make -j8                                  # Blue Pill, FreeRTOS → build/primGPT.elf
@@ -41,10 +44,13 @@ Cursor — [docs/guides/CURSOR_BEGIN.md](docs/guides/CURSOR_BEGIN.md),
 
 | Start here | |
 |---|---|
+| [START.md](START.md) | начало работы: сборка, прошивка, ключи, подпись, правка и отладка C / Rust |
 | [docs/PROJECT.md](docs/PROJECT.md) | что за проект и в каком состоянии |
 | [docs/INDEX.md](docs/INDEX.md) | карта всей документации и кода |
 | [docs/TODO.md](docs/TODO.md) | что делать дальше |
 | [studio/README.md](studio/README.md) | Pill Studio: экраны, подключение обеих плат |
+| [CODE_EDIT_GUIDE.md](CODE_EDIT_GUIDE.md) | «Правка кода»: правка в студии или в Zed / VS Code / Cursor, сборка и прошивка |
+| [FIRMWARE_TRUST_GUIDE.md](FIRMWARE_TRUST_GUIDE.md) | подписанные пакеты и экран «Подлинность ПО» |
 | [AGENTS.md](AGENTS.md) | правила для AI-агентов (Claude Code, Cursor, OpenCode) |
 
 ## Структура

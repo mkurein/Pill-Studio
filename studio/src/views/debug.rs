@@ -213,10 +213,9 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
                 }
             });
             let mut editor_follow = sh.cfg.editor_follow;
-            let editor_label = if sh.cfg.editor_cmd.trim().is_empty() {
-                "Открывать Cursor при остановке"
-            } else {
-                "Открывать редактор при остановке"
+            let editor_label = match sh.cfg.editor_launcher() {
+                Some(e) => format!("Открывать строку в {} при остановке", e.kind.label()),
+                None => "Открывать строку в редакторе при остановке".to_string(),
             };
             if ui.checkbox(&mut editor_follow, editor_label)
                 .on_hover_text("При остановке ядра открывает текущую строку во внешнем редакторе. Применяется сразу.")

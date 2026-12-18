@@ -35,7 +35,7 @@ HIL_VARIANT=embassy .venv/bin/python tools/hil.py test
 | Задача | Что делает | Сторож |
 |--------|-----------|--------|
 | `uart` | `BufferedUart` USART1 38400 (байты копит прерывание, буфер 256 Б); `with_timeout(20 мс)` — конец кадра; ответ | бит 4, не реже 2 раз в секунду |
-| `led` | PC13 раз в секунду, ручной режим по команде 0x70 | бит 2 |
+| `led` | PC13 раз в `LED_TOGGLE_MS` (`embassy/src/tunables.rs`, 1000 мс), ручной режим по команде 0x70 | бит 2 |
 | `sys` (это `main`) | раз в секунду heartbeat, проверка сторожа, `Tick`, раз в 5 с `DIAG` и `EXEC` | бит 1 |
 | `log` | забирает строки из канала (`Pipe` 1 КБ) и шлёт в USART3 / USART6 по DMA | — |
 

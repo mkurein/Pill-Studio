@@ -16,6 +16,8 @@ SPI NOR W25Q64 вместо FRAM. Pill Studio (`studio/`) работает с о
 
 ## Read order
 
+Человеку с нуля — `START.md` (установка, прошивка, ключи и подпись, дорога C / Rust).
+
 1. `docs/PROJECT.md` — что и в каком состоянии
 2. `docs/INDEX.md` — карта и наборы контекста под тип задачи
 3. `docs/TODO.md` — текущая задача

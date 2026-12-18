@@ -48,6 +48,10 @@ Debug: ST-Link V2, SWD, OpenOCD. Подробно: [HARDWARE.md](HARDWARE.md), [
 - Работает: протокол с кодами ошибок, STATUS, FRAM / NOR-тесты, LED-режимы,
   `g_diag` в `.noinit`, лог с префиксами `BOOT` / `FAULT` / `DIAG` / `TEST`.
 - Pill Studio: обе платы, виртуальная плата, общий OpenOCD с Cursor (ADR-015).
+- 2026-12-18, Pill Studio 0.10.0: «Правка кода» (правка в студии или в Zed / VS Code / Cursor,
+  автосборка и прошивка), «Подлинность ПО» (подписанные пакеты суперцикла, отключаемая).
+  На Black Pill проверены все три варианта (`hil.py test` PASS) и подписанный пакет.
+  Начало работы — [../START.md](../START.md).
 - Известные дефекты и план: [TODO.md](TODO.md).
 
 ## Next task

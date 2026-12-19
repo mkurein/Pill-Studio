@@ -24,6 +24,16 @@ fn main() -> eframe::Result {
     if let Some(code) = firmware_pilot::dispatch(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }
+    // `--project DIR [--elf build/x.elf]`: another studio (PLL Studio) opens its
+    // firmware here — e.g. the SPI bridge on the Black Pill.
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = all.iter().position(|a| a == "--project") {
+        let dir = all.get(i + 1).cloned().unwrap_or_default();
+        let elf = all.iter().position(|a| a == "--elf").and_then(|j| all.get(j + 1).cloned());
+        if let Err(e) = crate::core::config::Config::open_project_from_args(&dir, elf.as_deref()) {
+            eprintln!("--project: {e}");
+        }
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--preview-fw-package")) {
         let package = args.next().map(|p| p.to_string_lossy().into_owned());

@@ -234,6 +234,19 @@ impl Config {
         Ok(switched)
     }
 
+    /// Started by another studio with `--project DIR [--elf REL]`: make DIR the
+    /// active project (and remember its ELF) before the window opens.
+    pub fn open_project_from_args(dir: &str, elf: Option<&str>) -> Result<(), String> {
+        let mut c = Config::load();
+        c.use_project(dir)?;
+        if let Some(elf) = elf.map(str::trim).filter(|e| !e.is_empty()) {
+            let key = c.project_dir.clone();
+            c.projects.entry(key).or_default().elf = elf.to_string();
+        }
+        c.save();
+        Ok(())
+    }
+
     /// The project's Makefile can build the superloop variant (make VARIANT=superloop).
     pub fn has_variants(&self) -> bool {
         std::fs::read_to_string(Path::new(&self.project_dir).join("Makefile")).is_ok_and(|m| m.contains("VARIANT=superloop"))
@@ -588,6 +601,21 @@ mod tests {
         let cfg: Config = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(cfg.firmware_profile(), FirmwareProfile::Swd);
         assert_eq!(cfg.elf_override(), Some(root.join("Release/field-test.elf")));
+    }
+
+    #[test]
+    fn pll_bridge_on_the_black_pill_is_a_project() {
+        // PLL Studio opens firmware/blackpill_bridge here with --project
+        let Some(h) = dirs::home_dir() else { return };
+        let dir = h.join("Project/PLL-Studio/firmware/blackpill_bridge");
+        if !dir.is_dir() {
+            return;
+        }
+        assert_eq!(board_of(&dir), Some(BoardId::BlackPill));
+        let mut c = Config::default();
+        c.use_project(&dir.to_string_lossy()).unwrap();
+        assert_eq!(c.board, BoardId::BlackPill);
+        assert_eq!(c.firmware_profile(), FirmwareProfile::Swd);
     }
 
     #[test]

@@ -8,6 +8,9 @@ use crate::widgets::*;
 use crate::worker::Job;
 use eframe::egui::{self, RichText};
 
+/// (project dir, mtime of wiring.json, parsed file).
+type WiringCache = (String, Option<std::time::SystemTime>, Option<Result<crate::core::wiring::Wiring, String>>);
+
 #[derive(Default)]
 pub struct St {
     project_path: String,
@@ -17,6 +20,10 @@ pub struct St {
     /// The saved path the text field was last filled from.
     elf_seen: String,
     hist_all: bool,
+    /// wiring.json of the project: (project dir, mtime, parsed).
+    wiring: Option<WiringCache>,
+    wiring_hot: Option<usize>,
+    wiring_steps: bool,
 }
 
 pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
@@ -38,6 +45,7 @@ pub fn show(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
             ui.add_space(10.0);
             board(ui, sh);
         }
+        wiring_card(ui, sh, st);
         if !sh.st.job_out.is_empty() {
             ui.add_space(10.0);
             card(ui, &p, "Вывод операции", |ui| {
@@ -300,6 +308,34 @@ fn board(ui: &mut egui::Ui, sh: &Shared) {
             }
         });
     });
+}
+
+/// «Соединение плат» when the project ships wiring.json (PLL Studio's SPI bridge does).
+fn wiring_card(ui: &mut egui::Ui, sh: &Shared, st: &mut St) {
+    use crate::core::wiring;
+    let dir = &sh.cfg.project_dir;
+    let mtime = std::fs::metadata(std::path::Path::new(dir).join(wiring::FILE)).and_then(|m| m.modified()).ok();
+    if st.wiring.as_ref().is_none_or(|(d, t, _)| d != dir || *t != mtime) {
+        st.wiring = Some((dir.clone(), mtime, wiring::load(dir)));
+        st.wiring_hot = None;
+    }
+    let Some((_, _, Some(w))) = &st.wiring else { return };
+    let p = sh.pal;
+    ui.add_space(10.0);
+    match w {
+        Ok(w) => {
+            let w = w.clone();
+            card(ui, &p, &format!("Соединение плат · {}", w.title), |ui| {
+                ui.set_min_width(ui.available_width());
+                super::wiring::show(ui, &p, &w, &mut st.wiring_hot, &mut st.wiring_steps);
+            });
+        }
+        Err(e) => {
+            card(ui, &p, "Соединение плат", |ui| {
+                ui.label(RichText::new(format!("{} не читается: {e}", wiring::FILE)).color(p.err));
+            });
+        }
+    }
 }
 
 fn short_name(dir: &str) -> String {

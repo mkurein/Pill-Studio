@@ -190,5 +190,5 @@ open -a "Pill Studio" --args --project ~/Project/PLL-Studio/firmware/blackpill_b
 ```
 
 Папка станет активным проектом Black Pill (SWD, без UART-протокола Pill Studio): регистры периферии,
-счётчики `g_bridge`, `g_fault`. Если Pill Studio уже открыта, параметры не доходят — выберите проект
+счётчики `g_bridge`, `g_fault`. На «Обзоре» появится «Соединение плат» — схема из `wiring.json` проекта. Если Pill Studio уже открыта, параметры не доходят — выберите проект
 в списке недавних.

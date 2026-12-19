@@ -17,13 +17,13 @@ fn swd_x(i: usize) -> f32 {
     455.0 + i as f32 * 30.0
 }
 
-/// (x0, x1, y0, row pitch) of a board box, same as the web version.
+/// (x0, x1, y0, row pitch) of a board box, same as the web version. Any board
+/// other than the USB-UART and the ST-Link is the target (EVB, click, …) on the right.
 fn boxdef(id: &str) -> Option<(f32, f32, f32, f32)> {
     match id {
-        "evb" => Some((760.0, 985.0, 60.0, 40.0)),
         "uart" => Some((20.0, 250.0, 140.0, 40.0)),
         "stlink" => Some((20.0, 250.0, 360.0, 36.0)),
-        _ => None,
+        _ => Some((760.0, 985.0, 60.0, 40.0)),
     }
 }
 
@@ -212,7 +212,7 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, w: &Wiring, hot: &mut Option<usize>, ste
         let rows: Vec<usize> = w.wires.iter().enumerate().filter(|(_, x)| x.board == b.id).map(|(i, _)| i).collect();
         // drawn at their routed row, not in file order
         let h = 30.0 + rows.len() as f32 * pitch + 10.0;
-        let stroke = if b.id == "evb" { p.accent } else { p.line2 };
+        let stroke = if boxdef(&b.id) == boxdef("target") { p.accent } else { p.line2 };
         painter.rect(rect(x0, y0, x1, y0 + h), CornerRadius::same((10.0 * s) as u8), p.panel2, Stroke::new(1.0, stroke), StrokeKind::Inside);
         painter.text(at(Pos2::new((x0 + x1) / 2.0, y0 + 20.0)), Align2::CENTER_CENTER, &b.name, font(12.5), p.fg);
         let right = b.side == "right";

@@ -108,11 +108,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pll_bridge_wiring_parses() {
-        for board in ["blackpill", "bluepill"] {
-            let dir = format!("{}/Project/PLL-Studio/firmware/bridge/{board}", env!("HOME"));
-            let Some(w) = load(&dir) else { return }; // no PLL Studio checkout on this machine
-            check(&w.unwrap());
+    fn bridge_wiring_of_both_studios_parses() {
+        for (repo, target) in [("PLL-Studio", "evb"), ("DigiPot-Studio", "click")] {
+            for board in ["blackpill", "bluepill"] {
+                let dir = format!("{}/Project/{repo}/firmware/bridge/{board}", env!("HOME"));
+                let Some(w) = load(&dir) else { continue }; // no checkout on this machine
+                let w = w.unwrap();
+                assert!(w.wires.iter().any(|x| x.pin == "A5" && x.board == target), "{repo}/{board}");
+                check(&w);
+            }
         }
         assert_eq!(pin_name("A10"), "PA10");
         assert_eq!(pin_name("GND"), "GND");
@@ -122,7 +126,6 @@ mod tests {
         assert!(!w.mcu.short.is_empty() && rgb(&w.mcu.color).is_some());
         assert_eq!(w.mcu.left.len(), 20);
         assert_eq!(w.mcu.right.len(), 20);
-        assert!(w.wires.iter().any(|x| x.pin == "A5" && x.board == "evb"));
         for x in &w.wires {
             assert!(w.board(&x.board).is_some(), "{x:?}");
             assert!(rgb(&x.color).is_some(), "{x:?}");

@@ -6,6 +6,9 @@
 
 ## [Unreleased]
 
+### Изменено
+- «Соединение плат» рисует любую целевую плату из `wiring.json` справа (не только EVB): так же показывается мост DigiPot Studio к DIGI POT click (`DigiPot-Studio/firmware/bridge/blackpill` или `bluepill`, открывается через `--project`).
+
 ## [0.10.2] - 2026-12-19
 
 ### Добавлено

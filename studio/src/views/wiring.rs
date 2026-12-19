@@ -54,19 +54,55 @@ fn color(x: &Wire, p: &Pal) -> Color32 {
     wiring::rgb(&x.color).map(|[r, g, b]| Color32::from_rgb(r, g, b)).unwrap_or(p.fg2)
 }
 
-/// Polyline of each wire in layout units, and the row each wire ends on.
-fn routes(w: &Wiring) -> Vec<Option<(Vec<Pos2>, Pos2, Side)>> {
-    let mut row: std::collections::HashMap<&str, usize> = Default::default();
-    let mut chan: std::collections::HashMap<&str, usize> = Default::default();
+/// Row on its board box and channel of each wire, chosen so that wires do not cross:
+/// rows follow the order of the pins on the header; wires going up take the channels
+/// nearest the MCU first (top pin first), wires going down the outer ones (bottom pin
+/// first). The same rule as PLL Studio's BridgeWiring.tsx.
+fn layout(w: &Wiring) -> (Vec<usize>, Vec<usize>) {
+    let n = w.wires.len();
+    let (mut row, mut chan) = (vec![0; n], vec![0; n]);
+    for b in &w.boards {
+        let Some((_, _, y0, pitch)) = boxdef(&b.id) else { continue };
+        let mut ws: Vec<(usize, Pos2, Side)> =
+            w.wires.iter().enumerate().filter(|(_, x)| x.board == b.id).filter_map(|(i, x)| mcu_pin(w, x).map(|(p, s)| (i, p, s))).collect();
+        if ws.is_empty() {
+            continue;
+        }
+        let swd = ws[0].2 == Side::Swd;
+        if swd {
+            for (k, x) in ws.iter().enumerate() {
+                row[x.0] = k;
+                chan[x.0] = k;
+            }
+            continue;
+        }
+        ws.sort_by(|a, c| a.1.y.total_cmp(&c.1.y));
+        for (r, x) in ws.iter().enumerate() {
+            row[x.0] = r;
+        }
+        let ry = |i: usize| y0 + 42.0 + row[i] as f32 * pitch;
+        let mut up: Vec<_> = ws.iter().filter(|x| x.1.y >= ry(x.0)).collect();
+        let mut down: Vec<_> = ws.iter().filter(|x| x.1.y < ry(x.0)).collect();
+        up.sort_by(|a, c| a.1.y.total_cmp(&c.1.y));
+        down.sort_by(|a, c| c.1.y.total_cmp(&a.1.y));
+        for (k, x) in up.into_iter().chain(down).enumerate() {
+            chan[x.0] = k;
+        }
+    }
+    (row, chan)
+}
+
+/// Polyline of each wire in layout units.
+fn routes(w: &Wiring, row: &[usize], chan: &[usize]) -> Vec<Option<(Vec<Pos2>, Pos2, Side)>> {
     w.wires
         .iter()
-        .map(|x| {
-            let r = *row.entry(&x.board).and_modify(|v| *v += 1).or_insert(0);
+        .enumerate()
+        .map(|(i, x)| {
             let b = w.board(&x.board)?;
             let (x0, x1, y0, pitch) = boxdef(&b.id)?;
             let (from, side) = mcu_pin(w, x)?;
-            let k = *chan.entry(&x.board).and_modify(|v| *v += 1).or_insert(0) as f32;
-            let ry = y0 + 42.0 + r as f32 * pitch;
+            let k = chan[i] as f32;
+            let ry = y0 + 42.0 + row[i] as f32 * pitch;
             let pts = if b.side == "right" {
                 let c = 640.0 + k * 14.0;
                 vec![from, Pos2::new(c, from.y), Pos2::new(c, ry), Pos2::new(x0, ry)]
@@ -98,7 +134,8 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, w: &Wiring, hot: &mut Option<usize>, ste
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(at(Pos2::new(x0, y0)), at(Pos2::new(x1, y1)));
     let font = |px: f32| FontId::proportional(px * s);
     let mono = |px: f32| FontId::monospace(px * s);
-    let routes = routes(w);
+    let (row, chan) = layout(w);
+    let routes = routes(w, &row, &chan);
 
     // Hover: nearest wire under the pointer.
     let mut new_hot = None;
@@ -122,15 +159,17 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, w: &Wiring, hot: &mut Option<usize>, ste
     let dim = |i: usize| hot.is_some() && *hot != Some(i);
 
     // MCU board.
-    let blue = Color32::from_rgb(0x1d, 0x3a, 0x7a);
+    let blue = wiring::rgb(&w.mcu.color).map(|[r, g, b]| Color32::from_rgb(r, g, b)).unwrap_or(Color32::from_rgb(0x1d, 0x3a, 0x7a));
+    let short = if w.mcu.short.is_empty() { "MCU" } else { w.mcu.short.as_str() };
+    let (chip1, chip2) = w.mcu.chip.split_at(w.mcu.chip.len().min(5));
     let silk = Color32::from_rgb(0xc9, 0xd6, 0xf5);
     painter.rect(rect(380.0, 40.0, 620.0, 545.0), CornerRadius::same((10.0 * s) as u8), blue, Stroke::new(1.0, Color32::from_rgb(0x4c, 0x6f, 0xc0)), StrokeKind::Inside);
     painter.rect_filled(rect(478.0, 28.0, 522.0, 48.0), CornerRadius::same(3), Color32::from_rgb(0x9a, 0xa3, 0xae));
-    painter.text(at(Pos2::new(500.0, 66.0)), Align2::CENTER_CENTER, "USB-C", font(11.0), silk);
+    painter.text(at(Pos2::new(500.0, 66.0)), Align2::CENTER_CENTER, &w.mcu.usb, font(11.0), silk);
     painter.rect_filled(rect(465.0, 250.0, 535.0, 320.0), CornerRadius::same(3), Color32::from_rgb(0x11, 0x11, 0x11));
-    painter.text(at(Pos2::new(500.0, 278.0)), Align2::CENTER_CENTER, "STM32", font(10.0), Color32::LIGHT_GRAY);
-    painter.text(at(Pos2::new(500.0, 292.0)), Align2::CENTER_CENTER, "F411CEU6", font(10.0), Color32::LIGHT_GRAY);
-    painter.text(at(Pos2::new(500.0, 221.0)), Align2::CENTER_CENTER, "Black Pill", font(13.0), Color32::WHITE);
+    painter.text(at(Pos2::new(500.0, 278.0)), Align2::CENTER_CENTER, chip1, font(10.0), Color32::LIGHT_GRAY);
+    painter.text(at(Pos2::new(500.0, 292.0)), Align2::CENTER_CENTER, chip2, font(10.0), Color32::LIGHT_GRAY);
+    painter.text(at(Pos2::new(500.0, 221.0)), Align2::CENTER_CENTER, short, font(13.0), Color32::WHITE);
     painter.text(at(Pos2::new(500.0, 496.0)), Align2::CENTER_CENTER, "SWD", font(10.0), silk);
 
     let used = |pos: Pos2| routes.iter().position(|r| r.as_ref().is_some_and(|(_, f, _)| (*f - pos).length() < 0.5));
@@ -171,13 +210,14 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, w: &Wiring, hot: &mut Option<usize>, ste
     for b in &w.boards {
         let Some((x0, x1, y0, pitch)) = boxdef(&b.id) else { continue };
         let rows: Vec<usize> = w.wires.iter().enumerate().filter(|(_, x)| x.board == b.id).map(|(i, _)| i).collect();
+        // drawn at their routed row, not in file order
         let h = 30.0 + rows.len() as f32 * pitch + 10.0;
         let stroke = if b.id == "evb" { p.accent } else { p.line2 };
         painter.rect(rect(x0, y0, x1, y0 + h), CornerRadius::same((10.0 * s) as u8), p.panel2, Stroke::new(1.0, stroke), StrokeKind::Inside);
         painter.text(at(Pos2::new((x0 + x1) / 2.0, y0 + 20.0)), Align2::CENTER_CENTER, &b.name, font(12.5), p.fg);
         let right = b.side == "right";
-        for (j, &i) in rows.iter().enumerate() {
-            let y = y0 + 42.0 + j as f32 * pitch;
+        for &i in &rows {
+            let y = y0 + 42.0 + row[i] as f32 * pitch;
             let x = if right { x0 } else { x1 };
             let a = if dim(i) { 0.35 } else { 1.0 };
             painter.circle_filled(at(Pos2::new(x, y)), 5.0 * s, color(&w.wires[i], p).gamma_multiply(a));
@@ -185,7 +225,7 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, w: &Wiring, hot: &mut Option<usize>, ste
             painter.text(at(tp), al, &w.wires[i].to, font(11.5), p.fg.gamma_multiply(a));
         }
     }
-    painter.text(at(Pos2::new(20.0, 590.0)), Align2::LEFT_CENTER, "Сплошная — от Black Pill, пунктир — к Black Pill. Наведите на провод.", font(10.5), p.muted);
+    painter.text(at(Pos2::new(20.0, 590.0)), Align2::LEFT_CENTER, format!("Сплошная — от {short}, пунктир — к {short}. Наведите на провод."), font(10.5), p.muted);
 
     // What the hovered wire is.
     ui.add_space(4.0);
@@ -209,7 +249,7 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, w: &Wiring, hot: &mut Option<usize>, ste
 
     ui.add_space(6.0);
     egui::Grid::new("wiring_grid").num_columns(5).striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
-        for h in ["Black Pill", "Сигнал", "Куда", "Контакт", "Примечание"] {
+        for h in [short, "Сигнал", "Куда", "Контакт", "Примечание"] {
             ui.label(RichText::new(h).small().color(p.muted));
         }
         ui.end_row();

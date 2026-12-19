@@ -604,18 +604,20 @@ mod tests {
     }
 
     #[test]
-    fn pll_bridge_on_the_black_pill_is_a_project() {
-        // PLL Studio opens firmware/blackpill_bridge here with --project
+    fn pll_bridge_boards_are_projects() {
+        // PLL Studio opens firmware/bridge/<board> here with --project
         let Some(h) = dirs::home_dir() else { return };
-        let dir = h.join("Project/PLL-Studio/firmware/blackpill_bridge");
-        if !dir.is_dir() {
-            return;
+        for (name, id) in [("blackpill", BoardId::BlackPill), ("bluepill", BoardId::BluePill)] {
+            let dir = h.join("Project/PLL-Studio/firmware/bridge").join(name);
+            if !dir.is_dir() {
+                return;
+            }
+            assert_eq!(board_of(&dir), Some(id), "{name}");
+            let mut c = Config::default();
+            c.use_project(&dir.to_string_lossy()).unwrap();
+            assert_eq!(c.board, id);
+            assert_eq!(c.firmware_profile(), FirmwareProfile::Swd);
         }
-        assert_eq!(board_of(&dir), Some(BoardId::BlackPill));
-        let mut c = Config::default();
-        c.use_project(&dir.to_string_lossy()).unwrap();
-        assert_eq!(c.board, BoardId::BlackPill);
-        assert_eq!(c.firmware_profile(), FirmwareProfile::Swd);
     }
 
     #[test]

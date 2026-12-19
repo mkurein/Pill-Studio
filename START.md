@@ -182,13 +182,13 @@ cargo run --release -- --verify-fw-package ~/Pill-packages/f411-… \
 
 ## Прошивка из другой студии (PLL Studio)
 
-PLL Studio держит мост SPI для синтезатора 8V97051 на Black Pill (`~/Project/PLL-Studio/firmware/blackpill_bridge`)
+PLL Studio держит мост SPI для синтезатора 8V97051 на Black Pill или Blue Pill (`~/Project/PLL-Studio/firmware/bridge/blackpill`, `…/bluepill`)
 и открывает его здесь кнопкой «Открыть в Pill Studio». Вручную то же самое:
 
 ```bash
-open -a "Pill Studio" --args --project ~/Project/PLL-Studio/firmware/blackpill_bridge --elf build/pll_bridge.elf
+open -a "Pill Studio" --args --project ~/Project/PLL-Studio/firmware/bridge/bluepill --elf build/pll_bridge.elf
 ```
 
-Папка станет активным проектом Black Pill (SWD, без UART-протокола Pill Studio): регистры периферии,
+Папка станет активным проектом Black Pill или Blue Pill — по линкер-скрипту (SWD, без UART-протокола Pill Studio): регистры периферии,
 счётчики `g_bridge`, `g_fault`. На «Обзоре» появится «Соединение плат» — схема из `wiring.json` проекта. Если Pill Studio уже открыта, параметры не доходят — выберите проект
 в списке недавних.

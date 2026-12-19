@@ -9,7 +9,20 @@ pub const FILE: &str = "wiring.json";
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Mcu {
+    /// «Black Pill», «Blue Pill»: drawn on the board and in the legend.
+    #[serde(default)]
+    pub short: String,
+    #[serde(default)]
     pub name: String,
+    /// «STM32F411CEU6»: drawn on the chip.
+    #[serde(default)]
+    pub chip: String,
+    /// connector label at the top edge: «USB-C», «micro-USB».
+    #[serde(default)]
+    pub usb: String,
+    /// board colour, #rrggbb.
+    #[serde(default)]
+    pub color: String,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
@@ -96,17 +109,26 @@ mod tests {
 
     #[test]
     fn pll_bridge_wiring_parses() {
-        let dir = concat!(env!("HOME"), "/Project/PLL-Studio/firmware/blackpill_bridge");
-        let Some(w) = load(dir) else { return }; // no PLL Studio checkout on this machine
-        let w = w.unwrap();
+        for board in ["blackpill", "bluepill"] {
+            let dir = format!("{}/Project/PLL-Studio/firmware/bridge/{board}", env!("HOME"));
+            let Some(w) = load(&dir) else { return }; // no PLL Studio checkout on this machine
+            check(&w.unwrap());
+        }
+        assert_eq!(pin_name("A10"), "PA10");
+        assert_eq!(pin_name("GND"), "GND");
+    }
+
+    fn check(w: &Wiring) {
+        assert!(!w.mcu.short.is_empty() && rgb(&w.mcu.color).is_some());
         assert_eq!(w.mcu.left.len(), 20);
         assert_eq!(w.mcu.right.len(), 20);
         assert!(w.wires.iter().any(|x| x.pin == "A5" && x.board == "evb"));
         for x in &w.wires {
             assert!(w.board(&x.board).is_some(), "{x:?}");
             assert!(rgb(&x.color).is_some(), "{x:?}");
+            // every wire starts at a pin that exists on the board
+            let on_board = if x.board == "stlink" { w.mcu.swd.contains(&x.pin) } else { w.mcu.left.contains(&x.pin) || w.mcu.right.contains(&x.pin) };
+            assert!(on_board, "{x:?}");
         }
-        assert_eq!(pin_name("A10"), "PA10");
-        assert_eq!(pin_name("GND"), "GND");
     }
 }
